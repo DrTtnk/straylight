@@ -30,7 +30,7 @@ invite() { local d=$1 T; T=$(t); mkfifo "$R/$d/answer"
   local A B; A=$(sed -n 's/.*Check number: //p' "$R/$d/cmd/join.out"); B=$(sed -n 's/.*Check number: //p' "$R/$d/invite.txt")
   [ -n "$A" ] && [ "$A" = "$B" ] && ok "$d: same number on both screens" && echo y >&$W || { no "$d: numbers '$A' and '$B'"; echo n >&$W; }
   wait $P; result "$d" join 60 && ok "$d: joined in $(since $T)" || no "$d: $(tail -n 2 "$R/$d/cmd/join.out")"
-  send "$d" start "STRAYLIGHT_RESTART_SECONDS=40 STRAYLIGHT_LOG=off,straylight=info exec '$STRAY' --folder '$R/$d/net' start"
+  send "$d" start "STRAYLIGHT_LOG=off,straylight=info exec '$STRAY' --folder '$R/$d/net' start"
   await "$R/$d/cmd/start.out" "^Connected" 150 || no "$d: Tor does not start"; }
 invite laptop & P1=$!; invite old & P2=$!; wait $P1; wait $P2
 
@@ -52,7 +52,7 @@ result old only 70; C=$? # 52 and 56: connection closed without an answer; 28 wo
 s laptop list | sed 's/^/        /'
 
 echo "4. removal during a download"
-send old download "curl -s -m 240 -o '$R/old/huge' http://127.0.0.1:8080/huge"
+send old download "curl -sN -m 240 -o '$R/old/huge' http://127.0.0.1:8080/huge"
 sleep 6; [ -e "$R/old/cmd/download.done" ] && no "the download had already ended: test not valid"
 echo wrong | s pc remove old > /dev/null 2>&1 && no "removed with the wrong password" || ok "wrong password: nothing removed"
 cp "$R/pc/net/addresses.json" "$R/addresses-before.json"
@@ -79,7 +79,7 @@ result laptop down 40; [ $? != 0 ] && ok "without Tor nothing gets through" || n
 result old retry 120; [ $? = 1 ] && ok "old: refused, 5 times out of 5" || no "old got back in"
 result old download 200; C=$?; [ $C != 0 ] && [ $C != 99 ] && [ "$(got)" = "$B2" ] && ok "old's download fails, with not a byte more" || no "old's download ($C, $(got) bytes)"
 result old code 60; ! grep -q Done "$R/old/cmd/code.out" && ok "used code: does not work" || no "code reused"
-await "$R/laptop/cmd/start.out" "restarting it" 90 && ok "unreachable service: restarted by itself" || no "service was not restarted"
+grep -q "restarting it" "$R/laptop/cmd/start.out" && no "the service was restarted for a short cut" || ok "a short cut does not restart the service"
 send laptop unblock unblock; result laptop unblock 10; T=$(t)
 send laptop up "for i in \$(seq 40); do curl -sf -m 60 http://127.0.0.1:8080/ && exit 0; sleep 2; done; exit 1"
 result laptop up 240 && ok "Tor is back: reconnected after $(since $T)" || no "did not reconnect"

@@ -8,6 +8,9 @@ pub enum Error {
     PasswordNeeded,
     #[error("Tor: {0}")]
     Tor(String),
+    /// Our own way into Tor is not working right now: it says nothing about the other device.
+    #[error("Tor: {0}")]
+    NoTor(String),
     #[error("security check failed: {0}")]
     Security(&'static str),
     #[error("timed out: {0}")]

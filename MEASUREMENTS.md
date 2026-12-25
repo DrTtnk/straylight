@@ -1,6 +1,24 @@
 # Measurements
 Few samples, one home connection: take the values as **indicative**. Tor changes a lot from one hour to the next.
 
+## After 0.4.0, not released yet — 25 December 2026
+**When the network comes back.** Pairs of devices on real Tor; one loses the network for 20-60 s, again and again, and asks for a page as soon as it is back. Five pairs with each version, at the same time.
+
+| | 0.4.0 | Now |
+|---|---|---|
+| Requests | 45 | 44 |
+| Failed | 21 | 5, all in one pair whose other device could not be found for about 5 minutes |
+| Typical wait | 7 s | 8 s |
+| Longer than 30 s | 0, they had failed | 6, at most 81 s |
+
+Cause: after a cut Arti believes that its first relays are down, and refuses at once for a minute or two. Repeated cuts make it worse, so this is a hard case. This table, the traffic of the one device and the Android test come from the build just before the last: after it only the restart rule and some log lines changed.
+
+**Traffic of a device that stays on.** One device, one of whose introduction points never answers, with a guest looking for it all the time: from 515 to 85 KB a minute. In 14 hours 0.4.0 had restarted that service 145 times, nearly always for nothing. The first 8 minutes after a start still cost as much as before (527 KB a minute). With healthy introduction points the two versions use the same: 5.3-10.3 and 6.0-7.2 MB in 35 minutes, six devices each.
+
+**Is a device that stays on always found?** A guest starts from zero every minute, for 35 minutes, six pairs for each version: found 280 times out of 280 with 0.4.0 and 265 out of 265 now, typically in 4.5 and 5.3 s. More than 12 s: 2 and 34 times. That looked like a fault of the new version, so we swapped the programs between the same devices: guests, 22 slow out of 259 with 0.4.0 and 19 out of 259 now; devices that stay on, 27 out of 268 and 14 out of 317. It depends on the pair and the relays it was given, not on the version.
+
+**Also checked:** the full test passed twice on the final version, nothing outside Tor; a download carried on after 20 and 60 s without network; 0.4.0 together with the new version, both ways; an Android 15 emulator read from a PC after the screen had been off, 9 times out of 9, in 3-9 s (before: one wait of 78 s in 5). **Not tested:** whole days, a real phone, cuts longer than a minute.
+
 ## Version 0.4.0 — 24 December 2026
 **Big files over four paths.** The real program, a 20 MB file over real Tor, one download after the other in random order, all with the same entry point into Tor. 15 rounds, of which one did not start because the devices were not connected in time.
 

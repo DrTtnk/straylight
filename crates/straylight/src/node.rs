@@ -29,6 +29,13 @@ const MINE: &str = "address.json";
 const BOOK: &str = "addresses.json";
 
 const DIAL_TIME: Duration = Duration::from_secs(75);
+/// A call usually gets through in 3-10 s. After this long the path is probably lost
+/// without anyone telling us: we also try another one, and the first to answer wins.
+const NEXT_CALL: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 15_000 });
+const MOST_CALLS: usize = 3;
+/// When the network comes back, Tor may still refuse at once for a minute or two: it
+/// waits before trying again the relays that did not answer. We ask again this often.
+const ASK_TOR_AGAIN: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 3000 });
 /// When joining, retrying soon beats hanging on a broken path.
 const INVITE_DIAL_TIME: Duration = Duration::from_secs(25);
 const REPLY_TIME: Duration = Duration::from_secs(30);
@@ -1275,8 +1282,47 @@ impl Node {
         if let Some(l) = self.live(id) {
             return Ok(l);
         }
-        let io = self.call(id).await?;
+        let io = self.call_until_answered(id).await?;
         self.register(io, *id, true, false)
+    }
+    /// A new path to a device, with more attempts on other paths while nobody answers.
+    /// If the trouble is our own Tor we keep asking. If it is the other device, which may
+    /// well be off, we stop at once: whoever asked decides when to try again.
+    async fn call_until_answered(&self, id: &DeviceId) -> Result<tokio::io::DuplexStream> {
+        use futures::stream::{FuturesUnordered, StreamExt};
+        let call = |wait| async move {
+            sleep(wait).await;
+            self.call(id).await
+        };
+        let mut calls = FuturesUnordered::from_iter([call(Duration::ZERO)]);
+        let mut made = 1;
+        let race = async {
+            let mut next = tokio::time::interval_at(Instant::now() + NEXT_CALL, NEXT_CALL);
+            loop {
+                tokio::select! {
+                    Some(r) = calls.next() => {
+                        match r {
+                            Err(e) if !calls.is_empty() => {
+                                tracing::debug!(?id, "one call failed, another is under way: {e}");
+                            }
+                            Err(Error::NoTor(e)) => {
+                                tracing::debug!(?id, "no way into Tor, asking again: {e}");
+                                calls.push(call(ASK_TOR_AGAIN));
+                            }
+                            r => return r,
+                        }
+                    }
+                    _ = next.tick(), if made < MOST_CALLS => {
+                        made += 1;
+                        tracing::debug!(?id, "no answer yet, call number {made}");
+                        calls.push(call(Duration::ZERO));
+                    }
+                }
+            }
+        };
+        timeout(DIAL_TIME, race)
+            .await
+            .map_err(|_| Error::Timeout("device cannot be reached"))?
     }
     /// A new path to a device.
     async fn call(&self, id: &DeviceId) -> Result<tokio::io::DuplexStream> {

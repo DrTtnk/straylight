@@ -51,6 +51,10 @@ pub(crate) mod fake {
         pub hole: watch::Sender<()>,
         /// bytes per hundredth of a second on each new call; 0: no limit
         pub pace: AtomicUsize,
+        /// how many of the next calls get no answer at all
+        pub stuck: AtomicUsize,
+        /// how many of the next calls fail because our own Tor is in trouble
+        pub lost: AtomicUsize,
     }
     impl FakeNet {
         pub fn new(hub: &Hub) -> Arc<Self> {
@@ -59,6 +63,8 @@ pub(crate) mod fake {
                 online: watch::Sender::new(true),
                 hole: watch::Sender::new(()),
                 pace: AtomicUsize::new(0),
+                stuck: AtomicUsize::new(0),
+                lost: AtomicUsize::new(0),
             })
         }
     }
@@ -77,6 +83,16 @@ pub(crate) mod fake {
     impl Transport for FakeNet {
         fn connect<'a>(&'a self, onion: &'a str, discovery: &'a Seed) -> Fut<'a, BoxIo> {
             Box::pin(async move {
+                let one = |n: &AtomicUsize| {
+                    n.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1))
+                        .is_ok()
+                };
+                if one(&self.lost) {
+                    return Err(Error::NoTor("no way in".into()));
+                }
+                if one(&self.stuck) {
+                    std::future::pending::<()>().await;
+                }
                 let off = || Error::Tor("unreachable".into());
                 if !*self.online.borrow() {
                     return Err(off());

@@ -4,7 +4,7 @@ use crate::error::{Error, Result};
 use crate::keys::{Key, Seed};
 use crate::transport::{Fut, Listener, Transport};
 use arti_client::config::TorClientConfigBuilder;
-use arti_client::{IsolationToken, KeystoreSelector, StreamPrefs, TorClient};
+use arti_client::{ErrorKind, HasKind, IsolationToken, KeystoreSelector, StreamPrefs, TorClient};
 use futures::StreamExt;
 use std::path::Path;
 use std::sync::Arc;
@@ -16,11 +16,18 @@ use tor_config::ExplicitOrAuto;
 use tor_guardmgr::VanguardMode;
 use tor_hscrypto::pk::{HsClientDescEncKey, HsIdKeypair};
 use tor_hsservice::config::{OnionServiceConfig, OnionServiceConfigBuilder};
+use tor_hsservice::status::State;
 use tor_rtcompat::PreferredRuntime;
 
 const PORT: u16 = 7000;
-/// How long a service may stay unreachable before it is restarted.
-const RESTART_AFTER: Duration = Duration::from_secs(300);
+/// How long nobody may be able to find a service before it is restarted.
+const RESTART_UNREACHABLE: Duration = Duration::from_secs(300);
+/// The same when Arti does not know. It often says so of a service that can be reached:
+/// one introduction point out of three missing is enough. Restarting throws its work
+/// away and starts again from the same points, so there is no hurry.
+const RESTART_UNSURE: Duration = Duration::from_secs(15 * 60);
+/// Every restart that did not help doubles the wait, up to this many times.
+const MOST_DOUBLINGS: u32 = 4;
 
 type Client = Arc<TorClient<PreferredRuntime>>;
 pub(crate) struct Tor {
@@ -30,6 +37,17 @@ pub(crate) struct Tor {
 }
 fn tor_err(e: impl std::fmt::Display) -> Error {
     Error::Tor(e.to_string())
+}
+/// Tells our own trouble with Tor from a device that is off, which Arti reports as a
+/// service that cannot be found or reached.
+fn connect_err(e: arti_client::Error) -> Error {
+    match e.kind() {
+        ErrorKind::TorAccessFailed
+        | ErrorKind::TorNetworkTimeout
+        | ErrorKind::TransientFailure
+        | ErrorKind::CircuitCollapse => Error::NoTor(e.to_string()),
+        _ => tor_err(e),
+    }
 }
 
 impl Tor {
@@ -96,7 +114,7 @@ impl Transport for Tor {
                 .client
                 .connect_with_prefs((onion, PORT), &p)
                 .await
-                .map_err(tor_err)?;
+                .map_err(connect_err)?;
             Ok(Box::new(s) as BoxIo)
         })
     }
@@ -151,6 +169,50 @@ fn config(label: &str, allowed: &[Key]) -> Result<OnionServiceConfig> {
     b.build().map_err(tor_err)
 }
 
+/// Decides when a service has to be restarted.
+#[derive(Default)]
+struct Patience {
+    /// not known to work since
+    unsure: Option<Instant>,
+    /// known not to work since
+    unreachable: Option<Instant>,
+    /// restarts in a row that did not help
+    restarts: u32,
+}
+impl Patience {
+    /// It works: Arti says so, or somebody has just come in.
+    fn good(&mut self) {
+        *self = Self::default();
+    }
+    fn see(&mut self, state: State, now: Instant) {
+        if state.is_fully_reachable() {
+            return self.good();
+        }
+        self.unsure.get_or_insert(now);
+        // Arti goes back to `Bootstrapping` at every new attempt: that is not good news
+        if matches!(
+            state,
+            State::Broken | State::Shutdown | State::DegradedUnreachable
+        ) {
+            self.unreachable.get_or_insert(now);
+        }
+    }
+    /// How long it has been down, if it is time to restart it.
+    fn over(&mut self, now: Instant) -> Option<Duration> {
+        let longer = 2u32.pow(self.restarts.min(MOST_DOUBLINGS));
+        let past = |since: Option<Instant>, limit| since.is_some_and(|t| now - t > limit * longer);
+        if !past(self.unreachable, RESTART_UNREACHABLE) && !past(self.unsure, RESTART_UNSURE) {
+            return None;
+        }
+        let down = self.unsure.map(|t| now - t);
+        *self = Self {
+            restarts: self.restarts + 1,
+            ..Self::default()
+        };
+        down
+    }
+}
+
 /// Keeps the address up, restarting it if it stays unreachable.
 async fn serve(
     client: Client,
@@ -159,12 +221,9 @@ async fn serve(
     mut allowed: watch::Receiver<Vec<Key>>,
     tx: mpsc::Sender<BoxIo>,
 ) {
-    let limit = std::env::var("STRAYLIGHT_RESTART_SECONDS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .map_or(RESTART_AFTER, Duration::from_secs);
+    let mut patience = Patience::default();
     loop {
-        if let Err(e) = run(&client, &label, &onion, &mut allowed, &tx, limit).await {
+        if let Err(e) = run(&client, &label, &onion, &mut allowed, &tx, &mut patience).await {
             tracing::warn!("Tor service {label}: {e}");
         }
         if tx.is_closed() {
@@ -179,7 +238,7 @@ async fn run(
     onion: &Seed,
     allowed: &mut watch::Receiver<Vec<Key>>,
     tx: &mpsc::Sender<BoxIo>,
-    limit: Duration,
+    patience: &mut Patience,
 ) -> Result<()> {
     let keys = allowed.borrow_and_update().clone();
     let pair = HsIdKeypair::from(onion.onion_keypair());
@@ -203,7 +262,7 @@ async fn run(
     tracing::info!("Tor service {label} is up");
     let mut streams = tor_hsservice::handle_rend_requests(requests).boxed();
     let mut tick = tokio::time::interval(Duration::from_secs(5));
-    let mut down_since: Option<Instant> = None;
+    let mut states = svc.status_events();
     loop {
         tokio::select! {
             r = streams.next() => {
@@ -213,6 +272,7 @@ async fn run(
                     let _ = r.shutdown_circuit();
                     continue;
                 }
+                patience.good();
                 let tx = tx.clone();
                 tokio::spawn(async move {
                     if let Ok(s) = r.accept(tor_cell::relaycell::msg::Connected::new_empty()).await {
@@ -225,13 +285,55 @@ async fn run(
                 let keys = allowed.borrow_and_update().clone();
                 svc.reconfigure(config(label, &keys)?, tor_config::Reconfigure::AllOrNothing).map_err(tor_err)?;
             }
+            Some(st) = states.next() => {
+                tracing::debug!("Tor service {label}: {:?}", st.state());
+                patience.see(st.state(), Instant::now());
+            }
             _ = tick.tick() => {
-                if svc.status().state().is_fully_reachable() {
-                    down_since = None;
-                } else if down_since.get_or_insert_with(Instant::now).elapsed() > limit {
-                    return Err(Error::Tor(format!("unreachable for {}s, restarting it", limit.as_secs())));
+                patience.see(svc.status().state(), Instant::now());
+                if let Some(t) = patience.over(Instant::now()) {
+                    return Err(Error::Tor(format!("unreachable for {}s, restarting it", t.as_secs())));
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_is_not_restarted_lightly() {
+        use State::{Bootstrapping as Trying, DegradedUnreachable as Lost, Running};
+        let (mut p, start) = (Patience::default(), Instant::now());
+        let mut at = |state, min: u64| {
+            let now = start + Duration::from_secs(min * 60);
+            p.see(state, now);
+            p.over(now).is_some()
+        };
+        // Arti is still trying: a quarter of an hour, not five minutes
+        assert!(!at(Trying, 0));
+        assert!(!at(Trying, 14));
+        assert!(!at(Running, 15));
+        assert!(!at(Trying, 20));
+        assert!(!at(Trying, 34));
+        assert!(at(Trying, 36));
+        // it did not help: twice as long before the next one
+        assert!(!at(Trying, 40));
+        assert!(!at(Trying, 69));
+        assert!(at(Trying, 71));
+        // nobody can find it: sooner, even if Arti says it is trying again
+        assert!(!at(Running, 100));
+        assert!(!at(Lost, 200));
+        assert!(!at(Trying, 204));
+        assert!(at(Trying, 206));
+        // the wait does not grow for ever
+        p.restarts = 1000;
+        let now = start + Duration::from_secs(300 * 60);
+        p.see(Trying, now);
+        assert!(p.over(now + RESTART_UNSURE * 16).is_none());
+        let late = now + RESTART_UNSURE * 16 + Duration::from_secs(1);
+        assert!(p.over(late).is_some());
     }
 }

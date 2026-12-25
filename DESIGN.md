@@ -61,7 +61,9 @@ A big file is cut into numbered pieces that travel over up to four links between
 | Tor blocked or down | We stop and say so. Never a direct connection |
 | Owner off | The network works, without invites or removals |
 | Owner lost | The recovery key names another one. Without it, start a new network |
-| Service unreachable for 5 minutes | It restarts by itself |
+| A call gets no answer for 15 s | Another one starts on a new path, without giving up the first; the same after 30 s, then no more. The first to answer wins |
+| The network comes back after a cut | Tor may refuse at once for a minute or two, until it tries its first relays again. We keep asking for up to 75 s instead of giving up. If the other device is off we say so at once |
+| Nobody can find a service for 5 minutes, or Arti is not sure for 15 | It restarts by itself. Each restart that does not help doubles the wait, 4 hours at most |
 | Path dies during a transfer | Noticed after about 15-20 s of silence. The stream carries on over a new link from the last byte received |
 | Other device away for more than 150 s, or restarted | The stream fails, with an error and never as a normal end |
 
@@ -96,7 +98,9 @@ Hybrid mode, private IPs, Android, graphical interface, sending files, networks 
 - A standalone program that needs no system libraries (musl) does not start on some systems: Arti fails to read the user list. Releases use the ordinary system libraries instead.
 - Rebuilding the path every few minutes, as one study suggests: not even its authors measured the effect. Only as a separate experiment.
 - Keys of old addresses stay in Arti's local keystore: they are not deleted.
-- Stability of an Arti service running for hours: **not tested**. There is an automatic restart, but we do not know if it is enough.
+- An Arti service running for hours: seen for 14 hours. It stays reachable nearly all the time, even when Arti says it is not sure. At times nobody can find it for some minutes: the automatic restart is for that, and we do not know yet if it is enough.
+- An introduction point that never answers is kept by Arti for hours, across restarts, and makes it publish the address again and again.
+- Arti learns how long to wait for a path. On fast connections the limit can become too short for the long paths we use: it gives up after 3 s and starts again, and the other device seems to be off. To be reported to its authors.
 - The invite and check number scheme: the first thing an outside review should look at.
 - In Arti, authorised clients are announced as stable, but `arti-client` still lists them among its experimental features.
 - Android: the same code builds, and in an Android 15 emulator it joined a network, used a service and offered one, over real Tor. **Not tested:** a real phone, a real app, screen off for hours, battery use.

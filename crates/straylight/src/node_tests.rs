@@ -652,6 +652,48 @@ async fn a_path_that_goes_silent_is_replaced() {
 }
 
 #[tokio::test]
+async fn calls_without_an_answer_are_helped_by_another() {
+    let hub = Hub::default();
+    let (a, _) = owner(&hub).await;
+    let b = join(&hub, &a.node, "b").await;
+    let port = echo().await;
+    a.node.expose(port).unwrap();
+    works(&mut b.node.open("pc", port).await.unwrap()).await;
+    // only b can call, and its first two calls are lost
+    a.net.online.send_replace(false);
+    b.net.stuck.store(2, std::sync::atomic::Ordering::Relaxed);
+    drop_links(&a);
+    drop_links(&b);
+    let s = timeout(Duration::from_secs(5), b.node.open("pc", port)).await;
+    assert!(works(&mut s.expect("stuck").unwrap()).await);
+    assert_eq!(b.net.stuck.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn trouble_with_our_own_tor_is_waited_out() {
+    use std::sync::atomic::Ordering::Relaxed;
+    let hub = Hub::default();
+    let (a, _) = owner(&hub).await;
+    let b = join(&hub, &a.node, "b").await;
+    let port = echo().await;
+    a.node.expose(port).unwrap();
+    works(&mut b.node.open("pc", port).await.unwrap()).await;
+    a.net.online.send_replace(false);
+    b.net.lost.store(5, Relaxed);
+    drop_links(&a);
+    drop_links(&b);
+    let mut s = b.node.open("pc", port).await.unwrap();
+    assert!(works(&mut s).await);
+    assert_eq!(b.net.lost.load(Relaxed), 0);
+    // the other device is off: that is said right away
+    b.net.online.send_replace(false);
+    drop_links(&a);
+    drop_links(&b);
+    let r = timeout(Duration::from_secs(1), b.node.open("pc", port)).await;
+    assert!(r.expect("waited for nothing").is_err());
+}
+
+#[tokio::test]
 async fn a_paused_stream_does_not_outlive_its_permission() {
     let hub = Hub::default();
     let (a, _) = owner(&hub).await;
