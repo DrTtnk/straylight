@@ -18,7 +18,7 @@ use quinn::{AsyncUdpSocket, Endpoint, Runtime, TokioRuntime, UdpPoller, VarInt};
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use serde::{Deserialize, Serialize};
 use std::io::{self, IoSliceMut};
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, ready};
@@ -39,6 +39,8 @@ const NAME: &str = "device";
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Card {
     addresses: Vec<SocketAddr>,
+    /// what the Internet sees, when a router stands in between (see `Tor::outside`)
+    outside: Option<Ipv4Addr>,
     certificate: Vec<u8>,
 }
 
@@ -69,6 +71,18 @@ fn own_addresses() -> Vec<IpAddr> {
         .into_iter()
         .filter_map(|(from, to)| ask(from, to))
         .collect()
+}
+
+/// Where to look for the other device, starting from the address it has at home.
+///
+/// Behind two different routers that address is useless: we try the one seen from outside,
+/// hoping that their router keeps the port number, as many do. With the same outside
+/// address we are probably in the same home, and the inside one is right.
+fn from_here(theirs: SocketAddr, outside: Option<Ipv4Addr>, ours: Option<Ipv4Addr>) -> SocketAddr {
+    match (theirs, outside, ours) {
+        (SocketAddr::V4(_), Some(o), Some(us)) if o != us => (o, theirs.port()).into(),
+        _ => theirs,
+    }
 }
 
 /// A socket that is deaf to everyone but one address, known only later. Whoever else
@@ -128,6 +142,7 @@ struct Port {
 /// is dropped, or together with the connection that came out of it.
 pub(crate) struct Door {
     ports: Vec<Port>,
+    outside: Option<Ipv4Addr>,
     certificate: Vec<u8>,
 }
 fn failed<E>(_: E) -> Error {
@@ -135,7 +150,7 @@ fn failed<E>(_: E) -> Error {
     Error::Timeout("no direct connection")
 }
 impl Door {
-    pub fn open() -> Result<Self> {
+    pub fn open(outside: Option<Ipv4Addr>) -> Result<Self> {
         let made = rcgen::generate_simple_self_signed([NAME.to_owned()]).map_err(failed)?;
         let certificate = made.cert.der().clone();
         let key = PrivatePkcs8KeyDer::from(made.signing_key.serialize_der());
@@ -178,20 +193,24 @@ impl Door {
         }
         Ok(Self {
             ports,
+            outside,
             certificate: certificate.to_vec(),
         })
     }
     pub fn card(&self) -> Card {
         Card {
             addresses: self.ports.iter().map(|p| p.address).collect(),
+            outside: self.outside,
             certificate: self.certificate.clone(),
         }
     }
     /// Pairs each port with their address of the same kind: one at most, whatever they say.
     fn meet(self, theirs: &Card) -> impl Iterator<Item = (Port, SocketAddr)> {
-        self.ports.into_iter().filter_map(|p| {
-            let same = |a: &&SocketAddr| a.is_ipv4() == p.address.is_ipv4() && usable(a);
+        let ours = self.outside;
+        self.ports.into_iter().filter_map(move |p| {
+            let same = |a: &&SocketAddr| a.is_ipv4() == p.address.is_ipv4();
             let to = *theirs.addresses.iter().find(same)?;
+            let to = Some(from_here(to, theirs.outside, ours)).filter(usable)?;
             // two homes often use the same numbers inside: that would be ourselves
             if to.ip() == p.address.ip() && !cfg!(test) {
                 return None;
@@ -320,7 +339,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_doors_meet() {
-        let (a, b) = (Door::open().unwrap(), Door::open().unwrap());
+        let (a, b) = (Door::open(None).unwrap(), Door::open(None).unwrap());
         let (ca, cb) = (a.card(), b.card());
         let caller = async {
             let mut io = a.call(cb).await.unwrap();
@@ -342,9 +361,9 @@ mod tests {
     #[tokio::test]
     async fn strangers_hear_nothing() {
         let (a, b, stranger) = (
-            Door::open().unwrap(),
-            Door::open().unwrap(),
-            Door::open().unwrap(),
+            Door::open(None).unwrap(),
+            Door::open(None).unwrap(),
+            Door::open(None).unwrap(),
         );
         // the stranger even has the right card
         let (ca, cb, cb2) = (a.card(), b.card(), b.card());
@@ -363,11 +382,24 @@ mod tests {
     }
     #[tokio::test]
     async fn another_certificate_is_refused() {
-        let (a, b) = (Door::open().unwrap(), Door::open().unwrap());
+        let (a, b) = (Door::open(None).unwrap(), Door::open(None).unwrap());
         let (ca, mut cb) = (a.card(), b.card());
         cb.certificate = ca.certificate.clone();
         let (x, y) = tokio::join!(a.call(cb), b.wait(ca));
         assert!(x.is_err() && y.is_err());
+    }
+    #[test]
+    fn inside_or_outside() {
+        let home: SocketAddr = "192.168.1.5:5000".parse().unwrap();
+        let six: SocketAddr = "[2001:db8::5]:5000".parse().unwrap();
+        let (a, b) = (Ipv4Addr::new(203, 0, 113, 1), Ipv4Addr::new(203, 0, 113, 2));
+        assert_eq!(from_here(home, Some(a), Some(a)), home, "same home");
+        let out = "203.0.113.1:5000".parse().unwrap();
+        assert_eq!(from_here(home, Some(a), Some(b)), out);
+        // unless both are known we cannot tell
+        assert_eq!(from_here(home, Some(a), None), home);
+        assert_eq!(from_here(home, None, Some(b)), home);
+        assert_eq!(from_here(six, Some(a), Some(b)), six);
     }
     #[test]
     fn only_sensible_addresses() {

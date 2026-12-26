@@ -4223,7 +4223,9 @@ dependencies = [
  "tor-guardmgr",
  "tor-hscrypto",
  "tor-hsservice",
+ "tor-linkspec",
  "tor-llcrypto",
+ "tor-netdir",
  "tor-proto",
  "tor-rtcompat",
  "tracing",
@@ -5442,6 +5444,7 @@ dependencies = [
  "tor-units",
  "tracing",
  "typed-index-collections",
+ "visibility",
  "web-time-compat",
 ]
 

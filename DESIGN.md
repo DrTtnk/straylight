@@ -60,13 +60,15 @@ Off by default. With `stray start --direct NAME` **on both devices** the two may
 1. The two are already connected over Tor, so they have recognised each other.
 2. One asks "may we?", without an address. The other says no unless it was started naming that very device.
 3. If yes, they exchange over Tor their IP addresses and a certificate made for this occasion. Each has opened a UDP port with a random number, which stays silent to any address but the agreed one.
-4. One calls and the other sends one-byte packets, so that both firewalls see an answer to something that went out. No router settings, no outside helper.
+4. One calls and the other sends one-byte packets, so that both firewalls see an answer to something that went out. No router settings.
 5. QUIC (`quinn`) carries the bytes. **Inside it runs the same Noise channel used over Tor**, and that is what decides who is on the other side and protects the contents.
 6. Streams already open move over without losing their place. If the direct link goes silent for 10 s they go back to Tor, and a new attempt is made after 1, 2, 4… up to 10 minutes. After 3 minutes without use it closes.
 
 **What it costs**, with that device only: it learns our IP address, and does not forget it when removed; whoever runs either connection, or watches the network, sees that the two talk, when and how much. A device could also tell others the address it learned.
 
-**Limits.** An address is the one the computer would use to go out: with IPv4 behind a router it only works inside the same home, because finding the outside address would take a server run by somebody. From outside it takes IPv6 on both sides. When the two are in different places, a few packets may reach whoever has the same IPv4 address on the local network: they carry no names and no keys of ours. IP addresses are never written on disk, on screen or in the logs, not even the detailed ones.
+**The address seen from outside.** Behind a router a computer does not know it. We do not ask a company: Tor relays tell whoever downloads from them which address they see (`X-Your-Address-Is`, part of the directory protocol). We ask only the relays we already enter Tor from, for a document of about 1 KB, and only when a direct connection has been agreed. Two different relays must say the same: a single one could name itself, and so learn the address of the other device when it tries to reach us. Two relays run by the same person could still do it.
+
+**Limits.** With IPv4 between two homes we assume that each router leaves the port number as it is. Many do; if one of the two changes it, or if a provider puts another router in the middle, as on mobile networks, everything stays on Tor. If the outside address of one of the two is not known, we try the inside one: a few packets may then reach whoever has the same address on the local network. They carry no names and no keys of ours. IP addresses are never written on disk, on screen or in the logs, not even the detailed ones.
 
 ## Failures
 | What happens | Effect |
@@ -103,7 +105,7 @@ Off by default. With `stray start --direct NAME` **on both devices** the two may
 Version 0.4.0 reaches the typical speed only on files of about 20 MB or more, because the extra paths take a few seconds to open, and still misses the delay targets: that is the price of the full path defence.
 
 ## Out of scope for now
-Direct connections between two IPv4 homes, private IPs, Android, graphical interface, sending files, networks where Tor is blocked. Linux only, command line only. `start` has to stay open: the other commands talk to it.
+Private IPs, Android, graphical interface, sending files, networks where Tor is blocked. Linux only, command line only. `start` has to stay open: the other commands talk to it.
 
 ## Still open
 - Some paths are very slow from the start (about 3 in 84 stay under 0.06 MB/s). Big files now get help from other paths. Everything else stays on the slow one: we only leave a path when it goes silent. Leaving slow ones too would mean more paths, and a hostile relay could use that to push us towards others: to be studied first.

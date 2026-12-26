@@ -6,17 +6,21 @@ use crate::transport::{Fut, Listener, Transport};
 use arti_client::config::TorClientConfigBuilder;
 use arti_client::{ErrorKind, HasKind, IsolationToken, KeystoreSelector, StreamPrefs, TorClient};
 use futures::StreamExt;
+use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tor_config::ExplicitOrAuto;
 use tor_guardmgr::VanguardMode;
 use tor_hscrypto::pk::{HsClientDescEncKey, HsIdKeypair};
 use tor_hsservice::config::{OnionServiceConfig, OnionServiceConfigBuilder};
 use tor_hsservice::status::State;
+use tor_linkspec::HasRelayIds;
 use tor_rtcompat::PreferredRuntime;
 
 const PORT: u16 = 7000;
@@ -28,6 +32,11 @@ const RESTART_UNREACHABLE: Duration = Duration::from_secs(300);
 const RESTART_UNSURE: Duration = Duration::from_secs(15 * 60);
 /// Every restart that did not help doubles the wait, up to this many times.
 const MOST_DOUBLINGS: u32 = 4;
+
+/// How long we ask our first relays where they see us, looking for two that agree. Right
+/// after the start only one may be ready.
+const ASK_OUTSIDE_TIME: Duration = Duration::from_secs(8);
+const ASK_OUTSIDE_EVERY: Duration = Duration::from_millis(300);
 
 type Client = Arc<TorClient<PreferredRuntime>>;
 pub(crate) struct Tor {
@@ -131,6 +140,42 @@ impl Transport for Tor {
             stop: stop.drop_guard(),
         })
     }
+    /// Relays tell whoever downloads from them which address they see: it is part of Tor's
+    /// directory protocol. We ask only the relays we enter Tor from, which see it anyway,
+    /// for a document of about one KB.
+    ///
+    /// Two different ones must agree. A single one could lie, name itself, and so learn
+    /// the address of the device that then tries to reach us.
+    fn outside(&self) -> Fut<'_, Ipv4Addr> {
+        #[cfg(feature = "test-outside")]
+        if let Some(f) = std::env::var_os("STRAYLIGHT_TEST_OUTSIDE") {
+            let a = std::fs::read_to_string(f).ok();
+            let a = a.and_then(|a| a.trim().parse().ok());
+            return Box::pin(async move { a.ok_or(Error::Closed) });
+        }
+        Box::pin(async move {
+            let ask = async {
+                let mut seen = HashMap::new();
+                loop {
+                    match self.ask_outside().await {
+                        Ok((relay, a)) => {
+                            let new = seen.insert(relay, a).is_none();
+                            if seen.values().filter(|x| **x == a).count() > 1 {
+                                return a;
+                            }
+                            if new {
+                                continue;
+                            }
+                        }
+                        Err(e) => tracing::debug!("outside address: {e}"),
+                    }
+                    sleep(ASK_OUTSIDE_EVERY).await;
+                }
+            };
+            let a = timeout(ASK_OUTSIDE_TIME, ask).await;
+            a.map_err(|_| Error::Timeout("no two relays agree on our address"))
+        })
+    }
     fn forget(&self, onion: &str) {
         if let Ok(id) = onion.parse() {
             let _ = self
@@ -151,6 +196,41 @@ impl Transport for Tor {
             )
         }
     }
+}
+
+impl Tor {
+    /// Which relay answered, and the address it sees.
+    async fn ask_outside(&self) -> Result<(String, Ipv4Addr)> {
+        let dir = self.client.dirmgr().map_err(tor_err)?;
+        let dir = dir.timely_netdir().map_err(tor_err)?;
+        // any small document will do: the description of a relay taken at random
+        let r = u16::from_be_bytes(*crate::keys::random::<2>());
+        let mut relays = dir.relays().skip(usize::from(r) % 4000);
+        let relay = relays.next().ok_or(Error::Closed)?;
+        let name = data_encoding::BASE64_NOPAD.encode(relay.rs().md_digest());
+
+        let ways = self.client.circmgr().map_err(tor_err)?;
+        let way = ways
+            .get_or_launch_dir((&*dir).into())
+            .await
+            .map_err(tor_err)?;
+        let who = way.first_hop();
+        let who = who.ed_identity().ok_or(Error::Closed)?.to_string();
+        let mut s = way.begin_dir_stream().await.map_err(tor_err)?;
+        s.write_all(format!("GET /tor/micro/d/{name} HTTP/1.0\r\n\r\n").as_bytes())
+            .await?;
+        s.flush().await?;
+        let mut answer = vec![];
+        s.take(4096).read_to_end(&mut answer).await?;
+        Ok((who, address_in(&answer).ok_or(Error::Closed)?))
+    }
+}
+fn address_in(answer: &[u8]) -> Option<Ipv4Addr> {
+    let answer = String::from_utf8_lossy(answer);
+    let head = answer.split("\r\n\r\n").next()?;
+    let mut lines = head.lines().filter_map(|l| l.split_once(':'));
+    let (_, a) = lines.find(|(k, _)| k.eq_ignore_ascii_case("x-your-address-is"))?;
+    a.trim().parse().ok()
 }
 
 fn config(label: &str, allowed: &[Key]) -> Result<OnionServiceConfig> {
@@ -335,5 +415,41 @@ mod tests {
         assert!(p.over(now + RESTART_UNSURE * 16).is_none());
         let late = now + RESTART_UNSURE * 16 + Duration::from_secs(1);
         assert!(p.over(late).is_some());
+    }
+}
+
+#[cfg(test)]
+mod outside_tests {
+    use super::*;
+    #[test]
+    fn address_in_an_answer() {
+        let a = |s: &str| address_in(s.as_bytes());
+        let ok = "HTTP/1.0 200 OK\r\nDate: x\r\nX-Your-Address-Is: 203.0.113.7\r\n\r\nonion-key";
+        assert_eq!(a(ok), Some(Ipv4Addr::new(203, 0, 113, 7)));
+        assert_eq!(
+            a("HTTP/1.0 404 Not found\r\n\r\nX-Your-Address-Is: 1.2.3.4"),
+            None
+        );
+        assert_eq!(a("X-Your-Address-Is: 2001:db8::1\r\n\r\n"), None);
+        assert_eq!(a(""), None);
+    }
+    /// Prints whether it worked, never the address. PROBE: a new folder, private.
+    #[tokio::test]
+    #[ignore = "uses the real Tor network"]
+    async fn two_real_relays_agree() {
+        let dir = std::env::var("PROBE").unwrap();
+        let t = Tor::start(Path::new(&dir)).unwrap();
+        while !t.client.bootstrap_status().ready_for_traffic() {
+            sleep(Duration::from_millis(200)).await;
+        }
+        let mut relays = std::collections::HashSet::new();
+        for _ in 0..8 {
+            let start = Instant::now();
+            assert!(t.outside().await.is_ok());
+            eprintln!("OUTSIDE known after {:.1?}", start.elapsed());
+            relays.insert(t.ask_outside().await.unwrap().0);
+        }
+        eprintln!("OUTSIDE different relays: {}", relays.len());
+        assert!(relays.len() > 1);
     }
 }

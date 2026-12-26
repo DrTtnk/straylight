@@ -10,6 +10,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+test-outside = ["straylight/test-outside"]
+
 [dependencies]
 rpassword = "7"
 straylight = { path = "../straylight" }

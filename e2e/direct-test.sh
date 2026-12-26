@@ -3,6 +3,9 @@
 # Usage: e2e/direct-test.sh NEW_FOLDER      Needs pasta, tcpdump, nft (nix-shell). No administrator rights.
 # Each device has its own way out to Tor and a firewall that drops every unexpected packet; a
 # second cable (20 ms, IPv6 or IPv4, see KIND) stands for the Internet, or the home network, between them.
+# KIND=nat: three homes, each behind its own router, all with the same address inside. NAT=change: the
+# laptop's router changes port numbers, so the direct connection must fail and everything stay on Tor.
+# For this one build with --features test-outside: relays would report the address of the real computer.
 #   pc and laptop allow each other; pc also allows old, but old does not allow anyone.
 set -u; R=$(realpath -m "$1"); HERE=$(cd "$(dirname "$0")" && pwd); STRAY=${STRAY:?path to the stray command}; OLD=${OLD:-$STRAY}
 KIND=${KIND:-6}; MS=${MS:-10}; mkdir -m 700 "$R" || exit 1; D="pc laptop old"
@@ -13,8 +16,8 @@ send() { echo "$3" > "$R/$1/cmd/.$2"; mv "$R/$1/cmd/.$2" "$R/$1/cmd/$2.sh"; }
 result() { for _ in $(seq $(($3 * 10))); do [ -e "$R/$1/cmd/$2.done" ] && return "$(cat "$R/$1/cmd/$2.done")"; sleep 0.1; done; return 99; }
 await() { for _ in $(seq $(($3 * 10))); do grep -qs -- "$2" "$1" && return 0; sleep 0.1; done; return 1; }
 trap 'for d in $D; do touch "$R/$d/stop"; done; sleep 1; kill $(cat "$R"/*/pid "$R/pid") 2>/dev/null' EXIT
-case $KIND in 6) A=fd00:77::; P=64;; 4) A=10.77.0.; P=24;; esac
-n=1; for d in $D; do n=$((n + 1)); mkdir -p -m 700 "$R/$d/cmd"; echo "$A$n" > "$R/$d/address"; done
+NAT=${NAT:-keep}; case $KIND in nat) A=203.0.113.; P=24;; 6) A=fd00:77::; P=64;; 4) A=10.77.0.; P=24;; esac
+n=1; for d in $D; do n=$((n + 1)); mkdir -p -m 700 "$R/$d/cmd"; echo "$A$n" > "$R/$d/address"; [ $KIND = nat ] && echo 192.168.1.5 > "$R/$d/inside" || echo "$A$n" > "$R/$d/inside"; done
 
 # one user namespace with three networks inside, joined by a switch
 cat > "$R/world.sh" <<'W'
@@ -22,19 +25,46 @@ R=$1; KIND=$2; MS=$3; P=$4; shift 4
 ip link add name switch type bridge; ip link set switch up
 for d in "$@"; do
   unshare -n sleep infinity & echo $! > "$R/$d/pid"; until [ "$(readlink /proc/$!/ns/net)" != "$(readlink /proc/self/ns/net)" ]; do sleep 0.02; done
-  ip link add name "to-$d" type veth peer name wire netns $!; ip link set "to-$d" master switch up
+  HOME1=$!; W=$HOME1
+  if [ $KIND = nat ]; then # one more box in between: the router
+    unshare -n sleep infinity & W=$!; echo $W > "$R/$d/router"; until [ "$(readlink /proc/$W/ns/net)" != "$(readlink /proc/self/ns/net)" ]; do sleep 0.02; done
+    ip link add name home netns $W type veth peer name wire netns $HOME1; fi
+  ip link add name "to-$d" type veth peer name wire netns $W; ip link set "to-$d" master switch up
 done; touch "$R/made"; wait
 W
 setsid unshare -Urnm --kill-child bash "$R/world.sh" "$R" $KIND $MS $P $D > "$R/world.log" 2>&1 & echo $! > "$R/pid"
 for _ in $(seq 50); do [ -e "$R/made" ] && break; sleep 0.1; done
 for d in $D; do pid=$(cat "$R/$d/pid"); a=$(cat "$R/$d/address")
+  if [ $KIND = nat ]; then CHANGE=; [ $NAT = change ] && [ $d = laptop ] && CHANGE=random
+    cat > "$R/$d/router.sh" <<S
+ip link set lo up; ip link set home up; ip link set wire up; ip addr add $a/24 dev wire; ip addr add 192.168.9.1/32 dev home; ip route add 192.168.1.5 dev home src 192.168.9.1
+tc qdisc add dev wire root netem delay ${MS}ms limit 20000; echo 1 > /proc/sys/net/ipv4/ip_forward
+nft -f - <<N
+table ip router {
+  chain in { type filter hook input priority 0; policy drop; }
+  chain across {
+    type filter hook forward priority 0; policy drop;
+    iif home accept
+    ct state established,related accept
+  }
+  chain out {
+    type nat hook postrouting priority 100;
+    oif wire masquerade $CHANGE
+  }
+}
+N
+exec tcpdump -i wire -nn -s 128 -U -w "$R/$d/wire.pcap"
+S
+    setsid nsenter -U -n --preserve-credentials -t "$(cat "$R/$d/router")" bash "$R/$d/router.sh" > "$R/$d/router.log" 2>&1 < /dev/null &
+  fi
   # the way out has the same address as the second cable, so that a device finds it by itself
-  if [ $KIND = 6 ]; then W="-4 -a 10.88.0.2 -n 24 -g 10.88.0.1"; else W="-4 -a $a -n 24 -g 10.77.0.1"; fi
+  if [ $KIND = 6 ]; then W="-4 -a 10.88.0.2 -n 24 -g 10.88.0.1"; elif [ $KIND = nat ]; then W="-4 -a 192.168.1.5 -n 24 -g 192.168.1.1"; else W="-4 -a $a -n 24 -g 10.77.0.1"; fi
   pasta --config-net --foreground -I eth9 -t none -u none -T none -U none --no-map-gw $W --netns "/proc/$pid/ns/net" --userns "/proc/$pid/ns/user" 2> "$R/$d/pasta.log" &
   for _ in $(seq 50); do nsenter -U -n --preserve-credentials -t "$pid" ip route show default | grep -q eth9 && break; sleep 0.1; done
   cat > "$R/$d/setup.sh" <<S
 ip link set lo up; ip link set wire up; while ip -6 addr show tentative | grep -q inet6; do sleep 0.1; done
 [ $KIND = 6 ] && { ip -6 addr add $a/128 dev wire nodad; ip -6 route add default dev eth9 src $a; }
+[ $KIND = nat ] && { ip route add 192.168.9.1 dev wire src 192.168.1.5; ip route add ${A}0/24 via 192.168.9.1 dev wire onlink src 192.168.1.5; exec bash "$HERE/device.sh" "$R/$d"; }
 tc qdisc add dev wire root netem delay ${MS}ms limit 20000
 F="-$KIND"; for o in $D; do x=\$(cat "$R/\$o/address"); [ \$x = $a ] || ip \$F route add \$x dev wire src $a; done
 nft -f - <<N
@@ -53,17 +83,18 @@ S
   setsid nsenter -U -n --preserve-credentials -t "$pid" bash "$R/$d/setup.sh" > "$R/$d/log" 2>&1 < /dev/null &
 done
 for d in $D; do for _ in $(seq 100); do [ -e "$R/$d/ready" ] && break; sleep 0.1; done; [ -e "$R/$d/ready" ] || { no "$d is not ready"; cat "$R/$d/log" "$R/$d/pasta.log"; exit 1; }; done
-start() { rm -f "$R/$1/cmd/start.out"; send "$1" start "RUST_BACKTRACE=0 STRAYLIGHT_LOG=${LOG:-debug} exec '$(bin "$1")' --folder '$R/$1/net' start $2"; await "$R/$1/cmd/start.out" "^Connected" 150 || no "$1: Tor does not start"; }
+start() { rm -f "$R/$1/cmd/start.out"; local O=; [ $KIND = nat ] && O="STRAYLIGHT_TEST_OUTSIDE='$R/$1/address'"
+  send "$1" start "$O RUST_BACKTRACE=0 STRAYLIGHT_LOG=${LOG:-debug} exec '$(bin "$1")' --folder '$R/$1/net' start $2"; await "$R/$1/cmd/start.out" "^Connected" 150 || no "$1: Tor does not start"; }
 stop() { send "$1" kill "pkill -f -- '--folder $R/$1/net start'"; for _ in $(seq 100); do [ -e "$R/$1/cmd/start.done" ] && break; sleep 0.1; done; rm -f "$R/$1/cmd/start.done"; }
-pair() { echo "host $(cat "$R/pc/address") and host $(cat "$R/laptop/address")"; }
+pair() { local w=and; [ $KIND = nat ] && w=or; echo "host $(cat "$R/pc/address") $w host $(cat "$R/laptop/address")"; }
 out() { echo $(($(wire $1 "udp or tcp") + $(tcpdump -nn -r "$R/$1/net.pcap" "$(pair)" 2>/dev/null | wc -l))); } # outside Tor
-wire() { tcpdump -nn -r "$R/$1/wire.pcap" "($2) and not port 7778" 2>/dev/null | wc -l; }
+wire() { tcpdump -nn -r "$R/$1/wire.pcap" "($2) and not port 7777" 2>/dev/null | wc -l; }
 get() { send "$1" "$2" "curl -sfN -m $4 -o '$R/$1/$2' -w '%{time_total} s, %{speed_download} bytes/s' http://127.0.0.1:8080/$3"; }
 state() { s "$1" list | grep -E "^  $2 "; }
 
 # counter-check: the firewall must stop a packet nobody asked for, and let in an answer
-send laptop wall "timeout 5 python3 -Ic 'import socket as s;u=s.socket(s.AF_INET$([ $KIND = 6 ] && echo 6),s.SOCK_DGRAM);u.bind((\"$(cat "$R/laptop/address")\",7777));u.settimeout(3);print(u.recv(9))'"
-sleep 1; send pc wall "python3 -Ic 'import socket as s;u=s.socket(s.AF_INET$([ $KIND = 6 ] && echo 6),s.SOCK_DGRAM);u.bind((\"$(cat "$R/pc/address")\",7778));u.sendto(b\"x\",(\"$(cat "$R/laptop/address")\",7777))'"
+send laptop wall "timeout 5 python3 -Ic 'import socket as s;u=s.socket(s.AF_INET$([ $KIND = 6 ] && echo 6),s.SOCK_DGRAM);u.bind((\"$(cat "$R/laptop/inside")\",7777));u.settimeout(3);print(u.recv(9))'"
+sleep 1; send pc wall "python3 -Ic 'import socket as s;u=s.socket(s.AF_INET$([ $KIND = 6 ] && echo 6),s.SOCK_DGRAM);u.bind((\"$(cat "$R/pc/inside")\",7778));u.sendto(b\"x\",(\"$(cat "$R/laptop/address")\",7777))'"
 result laptop wall 8; grep -q TimeoutError "$R/laptop/cmd/wall.out" && [ "$(tcpdump -nn -r "$R/laptop/wire.pcap" "udp port 7777" 2>/dev/null | wc -l)" = 1 ] && ok "firewall: the packet arrives at the door and is dropped" || { no "firewall not working"; cat "$R"/*/cmd/wall.out "$R"/*/log; exit 1; }
 if [ -n "${TRY:-}" ]; then for d in $D; do send $d try "$TRY"; result $d try 10; cat "$R/$d/cmd/try.out"; done; exit; fi
 
@@ -89,7 +120,14 @@ sleep 5; N=0; for d in $D; do N=$((N + $(out $d))); done
 [ $N = 0 ] && ok "still nobody: one side is not enough" || no "$N packets outside Tor"
 
 echo "3. both allow it"
-stop laptop; start laptop "--direct pc"; get laptop big big 200; T=$(date +%s)
+stop laptop; start laptop "--direct pc"
+if [ $NAT = change ]; then
+  get laptop small five 200; sleep 45; result laptop small 160 && cmp -s "$R/laptop/small" "$R/pc/www/five" && ok "file intact, over Tor" || no "file"
+  state laptop pc | grep -q DIRECT && no "direct? the router should have prevented it" || ok "a router that changes the ports: stays on Tor"
+  [ "$(out laptop)" -gt 3 ] && ok "they did try ($(out laptop) packets)" || no "they did not even try"
+  [ -e "$R/bad" ] && { echo "SOMETHING IS WRONG"; exit 1; }; echo "ALL GOOD"; exit
+fi
+get laptop big big 200; T=$(date +%s)
 for _ in $(seq 300); do state laptop pc | grep -q DIRECT && break; sleep 0.1; done; state laptop pc | grep -q DIRECT && ok "direct after $(($(date +%s) - T)) s, through two closed firewalls" || no "never direct"
 result laptop big 210 && cmp -s "$R/laptop/big" "$R/pc/www/big" && ok "300 MB file, started over Tor, intact: $(cat "$R/laptop/cmd/big.out")" || no "big file"
 get laptop fast big 200; result laptop fast 210 && ok "again, all direct: $(cat "$R/laptop/cmd/fast.out")" || no "second file"
@@ -104,7 +142,7 @@ for _ in $(seq 400); do [ "$(got)" -gt $((B + 200000)) ] && break; sleep 0.1; do
 [ "$(got)" -gt $((B + 200000)) ] && [ "$(got)" -lt 300000000 ] && ok "it goes on over Tor after $(($(date +%s) - T)) s" || no "stuck at $(got) bytes, $B at the cut"
 state laptop pc | grep -q "over Tor" && ok "the list says so" || no "$(state laptop pc)"
 cmp -s -n "$(($(got) - 100000))" "$R/laptop/cut" "$R/pc/www/big" && ok "not a wrong byte" || no "wrong bytes"
-X="ip link set wire up"; [ $KIND = 6 ] && X="$X; ip -6 addr add $(cat "$R/laptop/address")/128 dev wire nodad"; for o in pc old; do X="$X; ip -$KIND route replace $(cat "$R/$o/address") dev wire src $(cat "$R/laptop/address")"; done
+X="ip link set wire up"; [ $KIND = 6 ] && X="$X; ip -6 addr add $(cat "$R/laptop/address")/128 dev wire nodad"; [ $KIND = nat ] && X="$X; ip route replace 192.168.9.1 dev wire src 192.168.1.5; ip route replace ${A}0/24 via 192.168.9.1 dev wire onlink src 192.168.1.5" || for o in pc old; do X="$X; ip -$KIND route replace $(cat "$R/$o/address") dev wire src $(cat "$R/laptop/address")"; done
 send laptop plug "$X"; T=$(date +%s); for _ in $(seq 1300); do state laptop pc | grep -q DIRECT && break; [ $((RANDOM % 40)) = 0 ] && send laptop poke "curl -sf -m 20 -o /dev/null http://127.0.0.1:8080/"; sleep 0.1; done
 state laptop pc | grep -q DIRECT && ok "cable back: direct again after $(($(date +%s) - T)) s" || no "not direct again"
 
@@ -116,7 +154,7 @@ echo "6. traces"
 cat "$R"/*/net/tor/cache/dir_blobs/con* "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/tor-dircommon-*/data/fallback_dirs.rs > "$R/relays" 2>/dev/null
 # while the cable was out, the packets of the two that allow each other left from here: they are expected
 for d in $D; do tcpdump -nn -r "$R/$d/net.pcap" -w "$R/$d/rest.pcap" "not ($(pair))" 2>/dev/null; done
-python3 -I "$HERE/analyze.py" "$R/relays" "10.88.0.2,$(cat "$R"/*/address | paste -sd,)" "$R"/*/rest.pcap | sed 's/^/        /'; [ "${PIPESTATUS[0]}" = 0 ] && ok "on the way out: only Tor relays" || no "non-Tor destinations"
-W=$(tcpdump -nn -r "$R/pc/wire.pcap" "(udp or tcp) and not port 7778" 2>/dev/null | grep -vcE " (${A//./\\.}2\.[0-9]+ > ${A//./\\.}3|${A//./\\.}3\.[0-9]+ > ${A//./\\.}2)\.[0-9]+: UDP"); [ "$W" = 0 ] && ok "on the second cable: only pc and laptop, UDP" || no "$W strange packets"
-grep -rlF -e "$(cat "$R/pc/address")" -e "$(cat "$R/laptop/address")" "$R"/{pc,laptop}/net "$R"/{pc,laptop}/cmd/start.out | grep . && no "an IP address was written there" || ok "no IP address in files or in the most detailed log"
+python3 -I "$HERE/analyze.py" "$R/relays" "10.88.0.2,192.168.1.5,$(cat "$R"/*/address | paste -sd,)" "$R"/*/rest.pcap | sed 's/^/        /'; [ "${PIPESTATUS[0]}" = 0 ] && ok "on the way out: only Tor relays" || no "non-Tor destinations"
+W=$(tcpdump -nn -r "$R/pc/wire.pcap" "(udp or tcp) and not port 7777" 2>/dev/null | grep -vcE " (${A//./\\.}2\.[0-9]+ > ${A//./\\.}3|${A//./\\.}3\.[0-9]+ > ${A//./\\.}2)\.[0-9]+: UDP"); [ "$W" = 0 ] && ok "on the second cable: only pc and laptop, UDP" || no "$W strange packets"
+grep -rlF -e "$(cat "$R/pc/inside")" -e "$(cat "$R/pc/address")" -e "$(cat "$R/laptop/address")" "$R"/{pc,laptop}/net "$R"/{pc,laptop}/cmd/start.out | grep . && no "an IP address was written there" || ok "no IP address in files or in the most detailed log"
 echo; [ -e "$R/bad" ] && { echo "SOMETHING IS WRONG"; exit 1; }; echo "ALL GOOD"

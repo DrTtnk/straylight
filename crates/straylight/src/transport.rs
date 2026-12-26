@@ -1,7 +1,8 @@
 //! The path between two devices. Only Tor today; in tests, a fake in-memory network.
 use crate::channel::BoxIo;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::keys::{Key, Seed};
+use std::net::Ipv4Addr;
 use std::pin::Pin;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::DropGuard;
@@ -20,6 +21,10 @@ pub(crate) trait Transport: Send + Sync {
     fn listen(&self, label: &str, onion: &Seed, allowed: Vec<Key>) -> Result<Listener>;
     /// Forgets the key used for a temporary address.
     fn forget(&self, _onion: &str) {}
+    /// The IP address this device shows to the outside, if known.
+    fn outside(&self) -> Fut<'_, Ipv4Addr> {
+        Box::pin(async { Err(Error::Timeout("outside address not known")) })
+    }
     /// (ready, description for people)
     fn status(&self) -> (bool, String);
 }
@@ -27,7 +32,6 @@ pub(crate) trait Transport: Send + Sync {
 #[cfg(test)]
 pub(crate) mod fake {
     use super::*;
-    use crate::error::Error;
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::sync::{Arc, Mutex};

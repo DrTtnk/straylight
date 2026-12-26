@@ -111,7 +111,7 @@ They still find and recognise each other through Tor. Then they switch, if the n
 - each of the two learns the Internet address of the other, and removing it later does not make it forget;
 - whoever runs your connection can see that the two talk to each other, when and how much.
 
-It works inside the same home, and from outside when both have IPv6. Otherwise it stays on Tor, at the usual speed. If the direct connection drops, transfers go on over Tor. If Tor does not work, the direct one closes too. It is not remembered: start without `--direct` and everything goes through Tor again.
+It works inside the same home, and between two homes when both have IPv6 or when both routers keep port numbers as they are, as many do. On mobile networks it rarely works. Otherwise it stays on Tor, at the usual speed. If the direct connection drops, transfers go on over Tor. If Tor does not work, the direct one closes too. It is not remembered: start without `--direct` and everything goes through Tor again.
 
 ## Help Tor grow
 Everything Straylight does travels on bandwidth somebody donated. Do not waste it, and if it is useful to you, give some back:
@@ -137,7 +137,7 @@ cargo test                     # fast, without Tor
 cargo clippy --workspace --all-targets
 cargo build --release
 STRAY=target/release/stray e2e/tor-test.sh /tmp/test    # the real thing, over Tor
-STRAY=target/release/stray e2e/direct-test.sh /tmp/test2 # direct connections (KIND=4 for IPv4)
+STRAY=target/release/stray e2e/direct-test.sh /tmp/test2 # direct connections (KIND=4: IPv4)
 ```
 
 Tor™ is a trademark of [The Tor Project](https://www.torproject.org/); all rights reserved. Straylight is an independent project: it is not endorsed or sponsored by, or affiliated with, The Tor Project.

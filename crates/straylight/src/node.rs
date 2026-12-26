@@ -1670,12 +1670,17 @@ impl Node {
             return Err(Error::Timeout("the other device does not allow it"));
         };
         // they agree, so now they may know where we are
-        let door = Door::open()?;
+        let door = self.door().await?;
         channel::send(&mut s, &door.card()).await?;
         let io = door.call(theirs).await?;
         let r = self.roster();
         let io = channel::dial(io, &r.network, &self.0.keys.device, id).await?;
         self.register(io, *id, true, Kind::Direct)
+    }
+    async fn door(&self) -> Result<Door> {
+        let outside = self.0.transport.outside().await;
+        tracing::debug!(known = outside.is_ok(), "address seen from outside");
+        Door::open(outside.ok())
     }
     /// Somebody asks to meet us without Tor.
     async fn meet(&self, link: &Link, mut s: Raw) -> Result<()> {
@@ -1695,7 +1700,7 @@ impl Node {
             let why = "no direct connection with this device".to_owned();
             return channel::send(&mut s, &Reply::Denied(why)).await;
         }
-        let door = Door::open()?;
+        let door = self.door().await?;
         channel::send(&mut s, &Reply::Direct(door.card())).await?;
         let theirs: Card = timeout(REPLY_TIME, channel::receive(&mut s))
             .await
