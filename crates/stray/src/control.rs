@@ -19,6 +19,12 @@ pub enum Command {
     Unexpose(u16),
     Connect(String, u16, Option<u16>),
     Disconnect(String, u16),
+    /// device, port, name for its web address
+    Name(String, u16, String),
+    /// the domain for our names, or none
+    Domain(Option<String>),
+    /// does the system lead the domain here?
+    DomainWorks,
 }
 #[derive(Serialize, Deserialize)]
 pub enum Answer {
@@ -26,8 +32,14 @@ pub enum Answer {
     PasswordNeeded,
     Status(Box<NetworkStatus>),
     Invite(String),
-    Candidate { name: String, number: String },
+    Candidate {
+        name: String,
+        number: String,
+    },
     Forward(Forward),
+    /// for browsers, for the administrator
+    Domain(Option<(String, String)>),
+    DomainWorks(bool),
     Error(String),
 }
 fn socket(dir: &Path) -> PathBuf {
@@ -111,6 +123,9 @@ async fn handle(node: &Node, c: Command) -> Result<Answer> {
         Command::Expose(p, only) if only.is_empty() => node.expose(p)?,
         Command::Expose(p, only) => node.expose_to(p, &only)?,
         Command::Unexpose(p) => node.unexpose(p)?,
+        Command::Name(d, p, n) => node.name_service(&d, p, &n)?,
+        Command::Domain(d) => return Ok(Answer::Domain(node.set_domain(d.as_deref()).await?)),
+        Command::DomainWorks => return Ok(Answer::DomainWorks(node.domain_works().await)),
         Command::Disconnect(d, p) => node.disconnect(&d, p)?,
         Command::Invite(_) | Command::Confirm(_) => bail!("no invite in progress"),
     }

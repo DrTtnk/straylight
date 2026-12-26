@@ -1,6 +1,20 @@
 # Measurements
 Few samples, one home connection: take the values as **indicative**. Tor changes a lot from one hour to the next.
 
+## Names and https, not released yet — 26 December 2026
+A clean Debian 13 in a virtual machine, two devices in it, real Tor, real browsers (Chromium 156, Firefox 153).
+
+- `https://photos.home.internal` opens in both without warnings; both say that the connection is secure.
+- **Packets that carry the name out of the computer:** 3 before the setup (counter-check: the question really goes out), 0 after it, and 0 with Straylight off. Ordinary names work as before.
+- After a restart of the computer, and after a restart of the system's DNS, it works again by itself.
+- On a system whose service folder cannot be written (as on NixOS) it works until the next restart, and says so. Without systemd-resolved it stops before touching anything.
+- Going back leaves nothing: no service, no address, no certificate in the browsers, no key.
+- A certificate signed with our key for another site, or for an IP address, is refused (automatic test, not in the browsers).
+
+**On Android** (emulator, Android 15, a test app that is not published): the app is a VPN for four pretend addresses only, everything else keeps its way. Chrome opens `https://foto.casa.internal` and says that the connection is secure, once the certificate has been added by hand in the settings. 20 MB arrive identical; ordinary sites still open; it comes back after a network cut and after the program is killed. With the app off, questions about our names do leave the phone: Android offers no way to keep them in.
+
+**Not tested:** a real phone, other systems, browsers installed as Snap or Flatpak, a browser with its own “secure DNS”.
+
 ## Direct connections, not released yet — 26 December 2026
 `e2e/direct-test.sh`: three isolated devices on one computer, real Tor, a firewall on each that drops whatever was not asked for (checked), and a simulated cable between them with a delay of 20 ms there and back. Three runs that ended well: IPv4, IPv4 with 0.4.0 as third device, IPv6. A fourth, over IPv6, went well too except for the last row: the test itself had not put the address back.
 
@@ -31,7 +45,16 @@ The meeting worked both times the two devices got to it, in less than half a sec
 
 **Checked again on this version:** both full tests, and the router that changes port numbers. In the Tor test a device that had just joined waited 82 s for its first page; in three more runs, six first pages, at most 17 s. In the slowest of those the relays did not yet have a description of the PC that the newcomer could read. The 82 s were not recorded in detail, so the cause there is only likely.
 
-**Not tested:** other routers, mobile networks, a real provider with IPv6, the return to Tor on a real phone. The speed in the first table is that of one computer talking to itself.
+**A test app on the same phone**, 98 minutes, a page asked for every 30 s or so, first with the screen on and then off:
+
+- 184 pages out of 185 arrived; with the screen off, 59 out of 59.
+- 87 minutes direct, 10 over Tor. Those were on the mobile network, where it did not find a direct way; back on Wi-Fi it returned to direct by itself.
+- 1.4-2.4 MB/s. A well-known commercial VPN between the same two devices: 1.2-2.3. The home connection is the limit.
+- This phone's own battery saver stops apps in the background. It let this one live only after “manage manually” was chosen for it.
+
+**A fault, still there: the processor works for nothing.** Ten minutes after the start, with a direct connection allowed, use goes up and stays up: 687 s of processor in those 98 minutes on the phone. The cause is in Arti 0.49.0, which checks the age of its paths against an instant that never moves on, and so starts again at once, for ever. Its authors have already corrected it; the correction is not in a version yet. Two pairs side by side on a PC, one with only that line changed: after ten minutes 12-17 hundredths of a second of processor every 28 s against 1-3. The corrected one has not been tried on the phone. We wait for the next Arti before releasing this.
+
+**Not tested:** other routers, a real provider with IPv6. The speed in the first table is that of one computer talking to itself.
 
 ## After 0.4.0, not released yet — 25 December 2026
 **When the network comes back.** Pairs of devices on real Tor; one loses the network for 20-60 s, again and again, and asks for a page as soon as it is back. Five pairs with each version, at the same time.

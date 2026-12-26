@@ -2,6 +2,7 @@
 //!
 //! `stray start` keeps the device running; the other commands talk to it
 //! through a local socket that only the user can read.
+mod browsers;
 mod control;
 
 use anyhow::{Context, Result, bail};
@@ -10,7 +11,7 @@ use control::{Answer, Command};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use straylight::{NetworkStatus, Node};
+use straylight::{Forward, NetworkStatus, Node};
 
 #[derive(Parser)]
 #[command(
@@ -82,9 +83,20 @@ enum Action {
         /// Port to use on this computer (normally the same one)
         #[arg(long = "port", value_name = "PORT")]
         local: Option<u16>,
+        /// Name for its web address, for example "photos"
+        #[arg(long = "as", value_name = "NAME", conflicts_with = "close")]
+        name: Option<String>,
         /// Close the connection
         #[arg(long)]
         close: bool,
+    },
+    /// Give web pages addresses like https://photos.home.internal, without port numbers
+    Domain {
+        /// For example "home.internal"; if missing, the network's name with .internal
+        domain: Option<String>,
+        /// Go back to addresses under .localhost and take the certificate away
+        #[arg(long, conflicts_with = "domain")]
+        remove: bool,
     },
     /// Set, change or remove the password that guards invites and removals
     Password,
@@ -166,7 +178,32 @@ fn ago(t: u64) -> String {
         s => format!("{} days ago", s / 86400),
     }
 }
-fn show(s: &NetworkStatus) {
+/// The state, and whether the system leads our domain here.
+async fn status(dir: &Path) -> Result<(NetworkStatus, bool)> {
+    let mut c = control::Client::open(dir).await?;
+    let Answer::Status(s) = c.ask(&Command::Status).await? else {
+        bail!("unexpected answer")
+    };
+    let domain = s.names.as_ref().is_some_and(|n| n.domain.is_some());
+    let works = domain
+        && matches!(
+            c.ask(&Command::DomainWorks).await?,
+            Answer::DomainWorks(true)
+        );
+    Ok((*s, works))
+}
+/// The best web address that works now for this service.
+async fn web_address(dir: &Path, f: &Forward) -> Result<String> {
+    let (s, works) = status(dir).await?;
+    let f = s
+        .forwards
+        .iter()
+        .find(|x| x.device == f.device && x.port == f.port);
+    let f = f.context("the connection was closed meanwhile")?;
+    let usual = format!("http://127.0.0.1:{}", f.local);
+    Ok(s.address(f, !works).unwrap_or(usual))
+}
+fn show(s: &NetworkStatus, works: bool) {
     println!(
         "Private network “{}” · {} · path in use: {}",
         s.network,
@@ -221,6 +258,9 @@ fn show(s: &NetworkStatus) {
         println!("\nServices on your other devices, open here:");
         for f in &s.forwards {
             println!("  {}:{}  →  127.0.0.1:{}", f.device, f.port, f.local);
+            if let Some(a) = s.address(f, !works) {
+                println!("      web: {a}");
+            }
         }
     }
 }
@@ -331,10 +371,11 @@ async fn run(cli: Cli) -> Result<()> {
             );
         }
         Action::Invite => invite(&dir).await?,
-        Action::List => match control::call(&dir, &Command::Status).await? {
-            Answer::Status(s) => show(&s),
-            _ => bail!("unexpected answer"),
-        },
+        Action::List => {
+            let (s, works) = status(&dir).await?;
+            show(&s, works);
+        }
+        Action::Domain { domain, remove } => browsers::domain(&dir, domain, remove).await?,
         Action::Remove { name } => {
             let mut c = control::Client::open(&dir).await?;
             as_owner(&mut c, |p| Command::Remove(name.clone(), p)).await?;
@@ -366,6 +407,7 @@ async fn run(cli: Cli) -> Result<()> {
         Action::Connect {
             service,
             local,
+            name,
             close,
         } => {
             let (device, port) = service
@@ -376,11 +418,15 @@ async fn run(cli: Cli) -> Result<()> {
                 control::call(&dir, &Command::Disconnect(device, port)).await?;
                 println!("Connection to {service} closed.");
             } else if let Answer::Forward(f) =
-                control::call(&dir, &Command::Connect(device, port, local)).await?
+                control::call(&dir, &Command::Connect(device.clone(), port, local)).await?
             {
+                if let Some(n) = name {
+                    control::call(&dir, &Command::Name(device, port, n)).await?;
+                }
+                let web = web_address(&dir, &f).await?;
                 println!(
-                    "{service} is open here: 127.0.0.1:{}\nIf it is a web page: http://127.0.0.1:{}\n\n{BROWSER_WARNING}",
-                    f.local, f.local
+                    "{service} is open here: 127.0.0.1:{}\nIf it is a web page: {web}\n\n{BROWSER_WARNING}",
+                    f.local
                 );
             }
         }
@@ -392,6 +438,9 @@ async fn start(dir: &Path, paths: u8, direct: &[String]) -> Result<()> {
     let node = Node::start(dir).await?;
     node.set_paths(paths.into());
     node.allow_direct(direct)?;
+    if let Err(e) = node.serve_names().await {
+        eprintln!("Web addresses by name are off: {e}");
+    }
     let name = node.status().network;
     if direct.is_empty() {
         println!("Private network “{name}”, Tor only. Connecting to Tor…");

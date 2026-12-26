@@ -14,6 +14,7 @@ Never attach keys, invite codes, recovery keys or .onion addresses.
 - Signed list and addresses: `roster.rs`, `address.rs`
 - Encrypted channel: `channel.rs`
 - Owner password: `keys.rs`
+- Web pages by name, certificate and small DNS: `names.rs`, and `doorman` and `let_in` in `node.rs`
 - Direct connections, the only code that talks outside Tor: `direct.rs`, and `ask_direct` and `meet` in `node.rs`
 
 Choices and known limits are in [DESIGN.md](DESIGN.md).

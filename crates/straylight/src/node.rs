@@ -6,6 +6,7 @@ use crate::error::{Error, Result, user};
 use crate::invite::{self, Hello, Joined, Secret, Verdict};
 use crate::keys::{DeviceId, DeviceKeys, OwnerKey, Seed, Signed, from_code, to_code};
 use crate::link::{Link, Stream as Raw};
+use crate::names::{self, Authority, Names};
 use crate::resume::{self, MAX_LANES, RESUME_FOR, Stream};
 use crate::roster::{Device, MAX_DEVICES, Mode, Roster, SignedRoster, check_name, now};
 use crate::store::Store;
@@ -18,7 +19,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tokio::io::copy_bidirectional;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, copy_bidirectional};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::{CancellationToken, DropGuard};
@@ -28,6 +29,7 @@ const ROSTER: &str = "devices.json";
 const SETTINGS: &str = "settings.json";
 const MINE: &str = "address.json";
 const BOOK: &str = "addresses.json";
+const WEB: &str = "web-certificate.json";
 
 const DIAL_TIME: Duration = Duration::from_secs(75);
 /// A call usually gets through in 3-10 s. After this long the path is probably lost
@@ -93,6 +95,18 @@ pub struct Forward {
     pub device: String,
     pub port: u16,
     pub local: u16,
+    /// the first part of its web address, chosen on this computer
+    #[serde(default)]
+    pub name: String,
+}
+impl Forward {
+    /// The name it gets if nobody chooses one.
+    fn usual_name(&self) -> String {
+        let port = format!("-{}", self.port);
+        let room = 32 - port.len();
+        let device = &self.device[..self.device.len().min(room)];
+        format!("{device}{port}")
+    }
 }
 /// A service on this device, open to the others.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +142,19 @@ pub struct NetworkStatus {
     pub devices: Vec<DeviceStatus>,
     pub exposed: Vec<Exposure>,
     pub forwards: Vec<Forward>,
+    /// where their web pages answer by name, once [`Node::serve_names`] is on
+    pub names: Option<Names>,
+}
+impl NetworkStatus {
+    /// The web address of a service of another device. `plain`: the one that needs
+    /// nothing from the system.
+    pub fn address(&self, f: &Forward, plain: bool) -> Option<String> {
+        let n = self.names.as_ref()?;
+        Some(match &n.domain {
+            Some(d) if !plain => format!("https://{}.{d}", f.name),
+            _ => format!("http://{}.{}.localhost:{}", f.name, self.network, n.http),
+        })
+    }
 }
 
 /// Identities, not names: a new device reusing a name does not inherit permissions.
@@ -150,6 +177,8 @@ struct Settings {
     exposed: Vec<Service>,
     #[serde(default)]
     forwards: Vec<Forward>,
+    #[serde(default)]
+    names: Names,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -245,6 +274,8 @@ struct Inner {
     /// one listener for each of our addresses that is still valid
     listeners: Mutex<HashMap<String, Listening>>,
     forwards: Mutex<HashMap<u16, DropGuard>>,
+    /// the doors that answer by name, while they are open
+    names: Mutex<Option<DropGuard>>,
     /// serialises changes to the list and to the addresses
     updating: AsyncMutex<()>,
     stop: CancellationToken,
@@ -490,10 +521,14 @@ impl Node {
         let Saved {
             keys,
             roster,
-            settings,
+            mut settings,
             mine,
             book,
         } = load_network(&store)?;
+        // connections made before 0.5 have no name
+        for f in settings.forwards.iter_mut().filter(|f| f.name.is_empty()) {
+            f.name = f.usual_name();
+        }
         let me = keys.device.x25519_public();
         if roster.device(&me).is_none() {
             return user("this device is no longer registered in the network");
@@ -532,6 +567,7 @@ impl Node {
             acked: Mutex::default(),
             listeners: Mutex::default(),
             forwards: Mutex::default(),
+            names: Mutex::default(),
             updating: AsyncMutex::default(),
             stop: CancellationToken::new(),
         }));
@@ -555,6 +591,7 @@ impl Node {
         }
         lock(&self.0.listeners).clear();
         lock(&self.0.forwards).clear();
+        lock(&self.0.names).take();
         // background tasks let go of the folder as soon as they stop
         for _ in 0..100 {
             if Arc::strong_count(&self.0) == 1 {
@@ -652,6 +689,7 @@ impl Node {
                 })
                 .collect(),
             forwards: s.forwards,
+            names: lock(&self.0.names).is_some().then_some(s.names),
         }
     }
     /// Creates an invite: it works once and expires in ten minutes.
@@ -782,7 +820,13 @@ impl Node {
             device: device.into(),
             port,
             local: local.unwrap_or(port),
+            name: String::new(),
         };
+        f.name = f.usual_name();
+        if self.named(&f.name).is_some() {
+            // two devices with long names that begin in the same way
+            f.name = format!("service-{}", names::some_port());
+        }
         f.local = match self.start_forward(&f).await {
             Ok(p) => p,
             Err(_) if local.is_none() => {
@@ -814,6 +858,211 @@ impl Node {
         } else {
             user(format!("there was no connection to {device}:{port}"))
         }
+    }
+    fn named(&self, name: &str) -> Option<Forward> {
+        let s = lock(&self.0.settings);
+        s.forwards.iter().find(|f| f.name == name).cloned()
+    }
+    /// Chooses the name of a service opened with [`Node::connect`], for its web address.
+    /// It is only known here: the other device does not hear of it.
+    pub fn name_service(&self, device: &str, port: u16, name: &str) -> Result<()> {
+        check_name(name)?;
+        let is_it = |f: &Forward| f.device == device && f.port == port;
+        if self.named(name).is_some_and(|f| !is_it(&f)) {
+            return user(format!("“{name}” is already the name of another service"));
+        }
+        let mut found = false;
+        self.settings(|s| {
+            for f in s.forwards.iter_mut().filter(|f| is_it(f)) {
+                found = true;
+                f.name = name.into();
+            }
+        })?;
+        if found {
+            Ok(())
+        } else {
+            user(format!("there is no connection to {device}:{port}"))
+        }
+    }
+
+    // ---------- names ----------
+
+    /// Opens the door that answers by name, on 127.0.0.1. Without a domain only names
+    /// under `.localhost` work, over http; see [`Node::set_domain`].
+    pub async fn serve_names(&self) -> Result<Names> {
+        let mut n = lock(&self.0.settings).names.clone();
+        let web = self.0.store.load::<Authority>(WEB)?;
+        n.domain = web.as_ref().map(|a| a.domain().to_owned());
+        let stop = self.0.stop.child_token();
+        let http = local::listen_near(&mut n.http, 7777).await?;
+        self.doorman(http, None, &stop);
+        if let Some(a) = web {
+            let https = local::listen_near(&mut n.https, 7443).await?;
+            self.doorman(https, Some(a.acceptor()?), &stop);
+            let dns = local::dns_near(&mut n.dns, 7753).await?;
+            let domain = a.domain().to_owned();
+            tokio::spawn(stop.clone().run_until_cancelled_owned(async move {
+                let mut b = [0; 512];
+                loop {
+                    let Ok((len, from)) = dns.recv_from(&mut b).await else {
+                        sleep(Duration::from_millis(100)).await;
+                        continue;
+                    };
+                    if let Some(a) = names::dns_answer(&b[..len], &domain) {
+                        let _ = dns.send_to(&a, from).await;
+                    }
+                }
+            }));
+        } else {
+            (n.https, n.dns) = (0, 0);
+        }
+        self.settings(|s| s.names = n.clone())?;
+        *lock(&self.0.names) = Some(stop.drop_guard());
+        Ok(n)
+    }
+    /// Chooses the domain for our names, for example `home.internal`, and makes a
+    /// certificate for it. `None`: back to `.localhost` only, and the key is destroyed.
+    /// Returns the certificate browsers have to trust, and what the administrator runs.
+    pub async fn set_domain(&self, domain: Option<&str>) -> Result<Option<(String, String)>> {
+        let made = match domain {
+            None => {
+                self.0.store.remove(WEB)?;
+                None
+            }
+            Some(d) => {
+                names::check_domain(d)?;
+                let old = self.0.store.load::<Authority>(WEB)?;
+                let a = match old.filter(|a| a.domain() == d) {
+                    Some(a) => a,
+                    None => Authority::new(d)?,
+                };
+                self.0.store.save(WEB, &a)?;
+                Some(a.pem())
+            }
+        };
+        lock(&self.0.names).take();
+        sleep(Duration::from_millis(50)).await; // the old doors let go of the ports
+        let n = self.serve_names().await?;
+        Ok(made.zip(names::setup_script(&n)))
+    }
+    /// Whether the system sends our domain here, without port numbers.
+    pub async fn domain_works(&self) -> bool {
+        let n = lock(&self.0.settings).names.clone();
+        n.domain.is_some() && local::leads_here(names::HERE).await
+    }
+    fn doorman(
+        &self,
+        l: tokio::net::TcpListener,
+        tls: Option<futures_rustls::TlsAcceptor>,
+        stop: &CancellationToken,
+    ) {
+        use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
+        let (me, inner) = (self.clone(), stop.clone());
+        tokio::spawn(stop.clone().run_until_cancelled_owned(async move {
+            let slots = Arc::new(Semaphore::new(MAX_STREAMS));
+            loop {
+                let Ok(slot) = slots.clone().acquire_owned().await else {
+                    return;
+                };
+                let Ok((tcp, _)) = l.accept().await else {
+                    sleep(Duration::from_millis(100)).await; // too many open files
+                    continue;
+                };
+                let (me, tls) = (me.clone(), tls.clone());
+                tokio::spawn(inner.clone().run_until_cancelled_owned(async move {
+                    let _slot = slot;
+                    let r = match tls {
+                        None => me.let_in(tcp, false).await,
+                        Some(t) => match timeout(names::HEAD_TIME, t.accept(tcp.compat())).await {
+                            Ok(Ok(s)) => me.let_in(s.compat(), true).await,
+                            _ => return,
+                        },
+                    };
+                    if let Err(e) = r {
+                        tracing::debug!("by name: {e}");
+                    }
+                }));
+            }
+        }));
+    }
+    /// Reads the name in a request and leads it to the right service.
+    async fn let_in(&self, mut s: impl AsyncRead + AsyncWrite + Unpin, safe: bool) -> Result<()> {
+        let head = timeout(names::HEAD_TIME, names::read_head(&mut s)).await;
+        let head = head.map_err(|_| Error::Timeout("request"))??;
+        let (net, n) = (
+            self.roster().network_name.clone(),
+            lock(&self.0.settings).names.clone(),
+        );
+        let host = names::host(&head).unwrap_or_default();
+        let plain = format!("{net}.localhost");
+        let by_domain = n.domain.as_deref().and_then(|d| names::label(&host, d));
+        // a site on the Internet may point its own name at this computer: only our names
+        // are listened to, so it cannot use our visitors to reach the services
+        let name = match (safe, by_domain, names::label(&host, &plain)) {
+            (true, Some(l), _) | (false, None, Some(l)) => l,
+            (false, Some(_), _) => {
+                let to = format!("https://{host}{}", names::path(&head));
+                return Ok(s.write_all(&names::redirect(&to)).await?);
+            }
+            _ => {
+                let p = names::page(
+                    "421 Misdirected Request",
+                    "Not here",
+                    "<p>This name does not belong to your private network.",
+                );
+                return Ok(s.write_all(&p).await?);
+            }
+        };
+        if name.is_empty() {
+            let base = match &n.domain {
+                Some(d) if safe => format!(".{d}"),
+                _ => format!(".{plain}:{}", n.http),
+            };
+            let scheme = if safe { "https" } else { "http" };
+            let all = lock(&self.0.settings).forwards.clone();
+            let list: String = all
+                .iter()
+                .map(|f| {
+                    format!(
+                        "<li><a href=\"{scheme}://{0}{base}\">{0}</a> ({1}, port {2})",
+                        f.name, f.device, f.port
+                    )
+                })
+                .collect();
+            let body = if list.is_empty() {
+                "<p>No service opened yet: use <code>stray connect NAME:PORT</code>.".into()
+            } else {
+                format!("<ul>{list}</ul>")
+            };
+            return Ok(s.write_all(&names::page("200 OK", &net, &body)).await?);
+        }
+        let Some(f) = self.named(name) else {
+            let p = names::page(
+                "404 Not Found",
+                "No such service",
+                "<p>No service of your devices has this name here. <code>stray list</code> shows them.",
+            );
+            return Ok(s.write_all(&p).await?);
+        };
+        match self.open(&f.device, f.port).await {
+            Ok(mut there) => {
+                there.write_all(&head).await?;
+                there.flush().await?;
+                copy_bidirectional(&mut s, &mut there).await?;
+            }
+            Err(e) => {
+                tracing::warn!("{}:{}: {e}", f.device, f.port);
+                let body = format!(
+                    "<p>{}.<p>Is <b>{}</b> on, with Straylight running and port {} open to this device?",
+                    names::text(&e.to_string()),
+                    f.device,
+                    f.port
+                );
+                s.write_all(&names::page("502 Bad Gateway", "Cannot be reached", &body))
+                    .await?;
+            }
+        }
+        Ok(())
     }
     /// For programs: opens a stream to a service, without local ports.
     pub async fn open(&self, device: &str, port: u16) -> Result<Stream> {

@@ -71,13 +71,25 @@ The same number appears on both screens. If it matches, confirm on the home comp
 **4. Use a service.** If the home computer runs a site or a program on port 8080:
 ```
 stray expose 8080              # on the home computer
-stray connect home-pc:8080     # on the laptop
+stray connect home-pc:8080 --as photos     # on the laptop
 ```
-Now the laptop finds it at `http://127.0.0.1:8080`. Right after an invite this can take a minute.
+Now the laptop finds it at `http://photos.home.localhost:7777`, or at `127.0.0.1:8080` for programs that are not browsers. The name is yours: only this computer knows it. `stray list` shows the exact addresses. Right after an invite this can take a minute.
 
 To open it to some devices only: `stray expose 8080 --to laptop`.
 
 See who is there with `stray list`. Remove a device with `stray remove laptop`. Change the password, with the program stopped, with `stray password`.
+
+## Your own names, with https
+On Linux with systemd-resolved, addresses can lose the port number and gain the padlock:
+```
+stray domain                   # or: stray domain home.internal
+```
+Now the page is at `https://photos.home.internal`. The command makes a certificate, adds it to Chromium and Firefox (it needs `certutil`), and prints one line to run once as administrator. No domain to buy, no company that issues certificates, no list of your names published anywhere.
+
+- The certificate is made on this computer and its key never leaves it. It is only good for names under your domain: with the key, nobody could pretend to be your bank.
+- Questions about your names stay on this computer, even when Straylight is off. The exception is a browser with its own “secure DNS”: turn that off, or exclude your domain.
+- One network for each computer. On NixOS the administrator's part lasts until the next restart.
+- `stray domain --remove` goes back.
 
 ## What it protects
 - What your devices say to each other: nobody in between can read it.

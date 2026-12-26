@@ -4203,6 +4203,7 @@ dependencies = [
  "data-encoding",
  "ed25519-dalek",
  "futures",
+ "futures-rustls",
  "getrandom 0.3.4",
  "hkdf",
  "quinn",

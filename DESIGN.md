@@ -55,6 +55,18 @@ A big file is cut into numbered pieces that travel over up to four links between
 
 **What it costs.** Each path crosses other relays, so a few more of them see that something is going through, though not who or what. All paths enter Tor from the same place. Tor's own study of using several paths (proposal 329) warns that this may help someone who watches both ends to match them. A registered device could already make us open paths by connecting again and again, so for that attack nothing new is given away. This is our reading, not a proof: an outside review should look at it. Whoever prefers discretion to speed uses `--paths 1`.
 
+## Names for web pages
+One door on 127.0.0.1 answers for all the web pages of the other devices: it reads the name in the request (`Host`) and leads it to the right service. The names are chosen by whoever connects, so another device cannot make one appear here.
+
+- **`photos.home.localhost`** needs nothing: names under `.localhost` always mean this computer.
+- **A domain of one's own** needs the system: its DNS must send questions about that domain to us, and port 443 must lead to our door. A short script does it, to be read first and run once as administrator. The program itself never has those powers.
+- **No public certificates.** They need a bought domain and a company, and every name ends up in a public list. Each device makes its own authority instead, limited to its domain, IP addresses excluded. The key is readable by the user only and never leaves the device.
+- **Unknown names are refused** (421). A site on the Internet could point its own name at 127.0.0.1 and use the visitor's browser to reach the services: this stops it. The plain ports opened by `connect` do not have this defence.
+- Our DNS answers for our domain only, and never asks anybody. With Straylight off, questions about our names get no answer, but still do not leave.
+- HTTP/1.1 only: with HTTP/2 a browser may send requests for several names down one connection.
+
+**Limits.** Another program of the same user can read the key, like the other keys. Services see the new name in `Host`: a few refuse names they do not know, and need a setting. A browser with its own “secure DNS” asks an outside company. Links from `.localhost` to the outside, and every other risk of a web page, stay as they were.
+
 ## Direct connections
 Off by default. With `stray start --direct NAME` **on both devices** the two may talk without Tor (`direct.rs`, the only file that does). Without the option no port is opened and no address is sent.
 1. The two are already connected over Tor, so they have recognised each other.

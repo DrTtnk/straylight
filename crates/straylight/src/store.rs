@@ -54,6 +54,12 @@ impl Store {
             Err(e) => Err(e.into()),
         }
     }
+    pub fn remove(&self, name: &str) -> Result<()> {
+        match fs::remove_file(self.dir.join(name)) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
     /// Writes a new file, then swaps it in: an interruption never leaves half a file.
     pub fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
         let tmp = self
