@@ -20,7 +20,18 @@ Few samples, one home connection: take the values as **indicative**. Tor changes
 - The address seen from outside, on the real Tor: two different relays agreed 48 times out of 48, typically in half a second and at most in 3.4 s, starting from nothing 4 times. The first version often failed when no path was ready: it kept asking the same relay.
 - The switch takes some seconds because the agreement travels over Tor, in line behind the file.
 
-**Not tested:** two real homes, a real provider with IPv6, real routers, a phone. The speed is that of one computer talking to itself: on a real network the network decides.
+**For real:** an Android phone at home (Termux, Wi-Fi) and a PC in an office, two providers, two ordinary routers, no port opened on either. One phone, one evening, one complete run:
+
+| | Over Tor | Direct |
+|---|---|---|
+| Download on the phone | 0.43 MB/s (3 MB) | 2.26 MB/s (100 MB) |
+| A small page | 0.58 s (an earlier run) | 0.08-0.14 s |
+
+The meeting worked both times the two devices got to it, in less than half a second. Both direct connections ended about when Termux left the screen: Android very probably stops the network of an app that is not visible. We do not know what limited the speed.
+
+**Checked again on this version:** both full tests, and the router that changes port numbers. In the Tor test a device that had just joined waited 82 s for its first page; in three more runs, six first pages, at most 17 s. In the slowest of those the relays did not yet have a description of the PC that the newcomer could read. The 82 s were not recorded in detail, so the cause there is only likely.
+
+**Not tested:** other routers, mobile networks, a real provider with IPv6, the return to Tor on a real phone. The speed in the first table is that of one computer talking to itself.
 
 ## After 0.4.0, not released yet — 25 December 2026
 **When the network comes back.** Pairs of devices on real Tor; one loses the network for 20-60 s, again and again, and asks for a page as soon as it is back. Five pairs with each version, at the same time.

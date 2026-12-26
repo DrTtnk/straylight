@@ -237,6 +237,16 @@ fn qr(code: &str) {
 
 #[tokio::main]
 async fn main() {
+    // `stray list | head -1`: whoever reads us has had enough, it is not a crash
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |p| {
+        if p.payload_as_str()
+            .is_some_and(|m| m.starts_with("failed printing to stdout: Broken pipe"))
+        {
+            std::process::exit(141); // what the shell reports for any other command
+        }
+        usual(p)
+    }));
     // a plain message, without needless technical detail
     if let Err(e) = run(Cli::parse()).await {
         eprintln!("Error: {e:#}");

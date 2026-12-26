@@ -15,7 +15,10 @@ ok() { echo "  OK    $*"; }; no() { echo "  BAD   $*"; touch "$R/bad"; }
 send() { echo "$3" > "$R/$1/cmd/.$2"; mv "$R/$1/cmd/.$2" "$R/$1/cmd/$2.sh"; }
 result() { for _ in $(seq $(($3 * 10))); do [ -e "$R/$1/cmd/$2.done" ] && return "$(cat "$R/$1/cmd/$2.done")"; sleep 0.1; done; return 99; }
 await() { for _ in $(seq $(($3 * 10))); do grep -qs -- "$2" "$1" && return 0; sleep 0.1; done; return 1; }
-trap 'for d in $D; do touch "$R/$d/stop"; done; sleep 1; kill $(cat "$R"/*/pid "$R/pid") 2>/dev/null' EXIT
+sweep() { # everything still living in the networks made here, and only there
+  local p n ours=" "; for p in $(cat "$R"/*/pid "$R"/*/router 2>/dev/null); do n=$(readlink "/proc/$p/ns/net") && [ "$n" != "$(readlink /proc/self/ns/net)" ] && ours="$ours$n "; done
+  for p in /proc/[0-9]*; do n=$(readlink "$p/ns/net" 2>/dev/null) && [[ "$ours" == *" $n "* ]] && kill "${p#/proc/}"; done; kill "$(cat "$R/pid")"; } 2>/dev/null
+trap 'for d in $D; do touch "$R/$d/stop"; done; sleep 1; sweep' EXIT
 NAT=${NAT:-keep}; case $KIND in nat) A=203.0.113.; P=24;; 6) A=fd00:77::; P=64;; 4) A=10.77.0.; P=24;; esac
 n=1; for d in $D; do n=$((n + 1)); mkdir -p -m 700 "$R/$d/cmd"; echo "$A$n" > "$R/$d/address"; [ $KIND = nat ] && echo 192.168.1.5 > "$R/$d/inside" || echo "$A$n" > "$R/$d/inside"; done
 
