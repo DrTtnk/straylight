@@ -17,7 +17,7 @@ Few samples, one home connection: take the values as **indicative**. Tor changes
 - No IP address in the files or in the most detailed log.
 - Removing a device closes the direct connection within a second.
 - **Two homes, each behind its own router** (simulated, and with the same address inside both): direct after 19 s, 49 MB/s, back on Tor 11 s after a cut, everything else as above. With a router that changes port numbers: it tries, and stays on Tor.
-- The address seen from outside, on the real Tor: two different relays agreed in 0.2-0.8 s, 8 times out of 8. In an earlier attempt, right after the start, it took more than 6 s: now we ask for up to 8, and the next attempt comes a minute later.
+- The address seen from outside, on the real Tor: two different relays agreed 48 times out of 48, typically in half a second and at most in 3.4 s, starting from nothing 4 times. The first version often failed when no path was ready: it kept asking the same relay.
 - The switch takes some seconds because the agreement travels over Tor, in line behind the file.
 
 **Not tested:** two real homes, a real provider with IPv6, real routers, a phone. The speed is that of one computer talking to itself: on a real network the network decides.

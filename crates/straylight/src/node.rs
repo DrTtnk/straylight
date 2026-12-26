@@ -1678,9 +1678,7 @@ impl Node {
         self.register(io, *id, true, Kind::Direct)
     }
     async fn door(&self) -> Result<Door> {
-        let outside = self.0.transport.outside().await;
-        tracing::debug!(known = outside.is_ok(), "address seen from outside");
-        Door::open(outside.ok())
+        Door::open(self.0.transport.outside().await.ok())
     }
     /// Somebody asks to meet us without Tor.
     async fn meet(&self, link: &Link, mut s: Raw) -> Result<()> {

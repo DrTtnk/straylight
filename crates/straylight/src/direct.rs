@@ -207,6 +207,13 @@ impl Door {
     /// Pairs each port with their address of the same kind: one at most, whatever they say.
     fn meet(self, theirs: &Card) -> impl Iterator<Item = (Port, SocketAddr)> {
         let ours = self.outside;
+        // whether, never which
+        tracing::debug!(
+            ours = ours.is_some(),
+            theirs = theirs.outside.is_some(),
+            same = ours == theirs.outside,
+            "meeting: addresses seen from outside"
+        );
         self.ports.into_iter().filter_map(move |p| {
             let same = |a: &&SocketAddr| a.is_ipv4() == p.address.is_ipv4();
             let to = *theirs.addresses.iter().find(same)?;

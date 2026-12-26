@@ -214,6 +214,8 @@ impl Tor {
             .get_or_launch_dir((&*dir).into())
             .await
             .map_err(tor_err)?;
+        // or the next question would go to the same relay, again and again
+        ways.retire_circ(&way.unique_id());
         let who = way.first_hop();
         let who = who.ed_identity().ok_or(Error::Closed)?.to_string();
         let mut s = way.begin_dir_stream().await.map_err(tor_err)?;
@@ -450,6 +452,19 @@ mod outside_tests {
             relays.insert(t.ask_outside().await.unwrap().0);
         }
         eprintln!("OUTSIDE different relays: {}", relays.len());
+        // after a while there is no circuit ready, or only one
+        for n in 0..4 {
+            sleep(Duration::from_secs(1)).await;
+            let ways = t.client.circmgr().unwrap();
+            let dir = t.client.dirmgr().unwrap().timely_netdir().unwrap();
+            for _ in 0..12 {
+                let w = ways.get_or_launch_dir((&*dir).into()).await.unwrap();
+                ways.retire_circ(&w.unique_id());
+            }
+            let start = Instant::now();
+            let ok = t.outside().await.is_ok();
+            eprintln!("OUTSIDE cold {n}: {ok} after {:.1?}", start.elapsed());
+        }
         assert!(relays.len() > 1);
     }
 }
