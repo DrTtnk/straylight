@@ -155,10 +155,10 @@ impl State {
         }
         Ok(())
     }
-    /// With several lanes the point may be a little old: confirmations that left
-    /// after it can arrive first, over another lane.
+    /// The point may be a little old: confirmations that left after it can arrive first,
+    /// over another lane or over the link that is being replaced.
     fn can_resume_from(&self, n: u64) -> bool {
-        (self.wide || n >= self.base) && n <= self.out_end() + u64::from(self.out_ended)
+        n <= self.out_end() + u64::from(self.out_ended)
     }
     /// The other side has everything before `n`.
     fn arrived_until(&mut self, n: u64) {
@@ -839,17 +839,22 @@ mod tests {
         assert_eq!(s.inbox, *b"abcdefgh");
     }
     #[test]
-    fn an_old_resume_point_is_fine_only_with_several_lanes() {
-        let mut s = State::default();
-        s.out.extend(b"abcdef");
-        s.acked(4).unwrap();
-        assert!(s.can_resume_from(4) && s.can_resume_from(6));
-        assert!(!s.can_resume_from(3), "those bytes are gone");
-        s.wide = true;
-        assert!(s.can_resume_from(3));
-        s.arrived_until(3);
-        assert_eq!((s.base, s.next), (4, 4));
-        assert!(!s.can_resume_from(7), "never sent");
+    fn an_old_resume_point_is_only_late_news() {
+        for wide in [false, true] {
+            let mut s = State {
+                wide,
+                ..State::default()
+            };
+            s.out.extend(b"abcdef");
+            s.lanes.insert(1, Lane::new());
+            // they confirmed 4 bytes, so they have them, even if the point says 3
+            s.acked(4).unwrap();
+            assert!(s.can_resume_from(3) && s.can_resume_from(4) && s.can_resume_from(6));
+            s.arrived_until(3);
+            assert_eq!((s.base, s.next), (4, 4));
+            assert_eq!(s.take(1), Some((4, 2)), "nothing twice, nothing skipped");
+            assert!(!s.can_resume_from(7), "never sent");
+        }
     }
     #[test]
     fn early_bytes_have_a_limit() {

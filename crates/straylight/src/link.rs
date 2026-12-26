@@ -18,6 +18,9 @@ pub(crate) struct Link {
     pub dialed: bool,
     /// only for big transfers: everything else stays on the main link
     pub extra: AtomicBool,
+    /// not over Tor: see `direct.rs`
+    pub direct: bool,
+    pub since: Instant,
     open: mpsc::Sender<oneshot::Sender<yamux::Stream>>,
     pub closed: CancellationToken,
     active: Arc<AtomicUsize>,
@@ -35,6 +38,7 @@ impl Link {
         peer: DeviceId,
         dialed: bool,
         extra: bool,
+        direct: bool,
     ) -> (Arc<Self>, mpsc::Receiver<Stream>) {
         let mut cfg = yamux::Config::default();
         cfg.set_max_num_streams(256);
@@ -56,6 +60,8 @@ impl Link {
             peer,
             dialed,
             extra: AtomicBool::new(extra),
+            direct,
+            since: Instant::now(),
             open,
             closed: CancellationToken::new(),
             active: Arc::default(),

@@ -1,6 +1,25 @@
 # Measurements
 Few samples, one home connection: take the values as **indicative**. Tor changes a lot from one hour to the next.
 
+## Direct connections, not released yet — 26 December 2026
+`e2e/direct-test.sh`: three isolated devices on one computer, real Tor, a firewall on each that drops whatever was not asked for (checked), and a simulated cable between them with a delay of 20 ms there and back. Three runs that ended well: IPv4, IPv4 with 0.4.0 as third device, IPv6. A fourth, over IPv6, went well too except for the last row: the test itself had not put the address back.
+
+| | Over Tor | Direct |
+|---|---|---|
+| 300 MB file | not tried; 5 MB: 0.27-0.67 MB/s | 46-48 MB/s |
+| A small page | about 1 s | 0.04 s |
+| From the start of a download to the switch | | 4-9 s |
+| Cable cut during a download: back on Tor | | 11 s, not a wrong byte |
+| Cable back: direct again | | 34-38 s |
+
+- **Without the option, or with it on one side only: 0 packets outside Tor**, on every device. The full Tor test also passed with this version.
+- With it on both sides: only packets between those two. The third device, never allowed, saw and sent nothing.
+- No IP address in the files or in the most detailed log.
+- Removing a device closes the direct connection within a second.
+- The switch takes some seconds because the agreement travels over Tor, in line behind the file.
+
+**Not tested:** two real homes, a real provider with IPv6, real routers, a phone. The speed is that of one computer talking to itself: on a real network the network decides.
+
 ## After 0.4.0, not released yet — 25 December 2026
 **When the network comes back.** Pairs of devices on real Tor; one loses the network for 20-60 s, again and again, and asks for a page as soon as it is back. Five pairs with each version, at the same time.
 

@@ -41,6 +41,10 @@ enum Action {
         /// Tor paths a big file may use at once. More is faster, one is a bit more discreet
         #[arg(long, default_value_t = 4, value_parser = clap::value_parser!(u8).range(1..=4))]
         paths: u8,
+        /// Allow a direct connection, without Tor, with these devices: much faster, but each
+        /// of the two learns the other's IP address. They must allow it too. Not remembered
+        #[arg(long, value_name = "NAMES", value_delimiter = ',')]
+        direct: Vec<String>,
     },
     /// Invite a device: shows a code that works once, for 10 minutes
     Invite,
@@ -185,8 +189,10 @@ fn show(s: &NetworkStatus) {
     for d in &s.devices {
         let state = if d.this {
             "this device"
+        } else if d.direct {
+            "connected, DIRECT: it knows this device's IP address"
         } else if d.connected {
-            "connected"
+            "connected, over Tor"
         } else {
             "not connected right now"
         };
@@ -194,6 +200,12 @@ fn show(s: &NetworkStatus) {
             "  {:w$}  {state}{}",
             d.name,
             if d.owner { ", owner" } else { "" }
+        );
+    }
+    if !s.direct_with.is_empty() {
+        println!(
+            "\nDirect connection allowed with: {} (used only if they allow it too)",
+            s.direct_with.join(", ")
         );
     }
     if !s.exposed.is_empty() {
@@ -235,6 +247,10 @@ async fn main() {
 async fn run(cli: Cli) -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_env("STRAYLIGHT_LOG")
         .unwrap_or_else(|_| "off,straylight=warn".into());
+    // these would write IP addresses in the logs, whatever was asked for
+    let filter = ["quinn=off", "quinn_proto=off", "quinn_udp=off"]
+        .into_iter()
+        .fold(filter, |f, d| f.add_directive(d.parse().expect("fixed")));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_target(false)
@@ -257,7 +273,7 @@ async fn run(cli: Cli) -> Result<()> {
             );
             println!("Now run `stray start` and, from another terminal, `stray invite`.");
         }
-        Action::Start { paths } => start(&dir, paths).await?,
+        Action::Start { paths, direct } => start(&dir, paths, &direct).await?,
         Action::Join { code, name } => {
             let code = match code {
                 Some(c) => c,
@@ -362,11 +378,20 @@ async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-async fn start(dir: &Path, paths: u8) -> Result<()> {
+async fn start(dir: &Path, paths: u8, direct: &[String]) -> Result<()> {
     let node = Node::start(dir).await?;
     node.set_paths(paths.into());
+    node.allow_direct(direct)?;
     let name = node.status().network;
-    println!("Private network “{name}”, Tor only. Connecting to Tor…");
+    if direct.is_empty() {
+        println!("Private network “{name}”, Tor only. Connecting to Tor…");
+    } else {
+        println!(
+            "DIRECT CONNECTION ALLOWED with: {}.\nIf they allow it too, they learn the IP address of this device, and whoever runs your\nInternet connection can see that you talk to each other. Removing them later does not\nmake them forget it. Everything else goes through Tor only.\nTo go back: stop, and start again without --direct.\n",
+            direct.join(", ")
+        );
+        println!("Private network “{name}”. Connecting to Tor…");
+    }
     let watch = {
         let node = node.clone();
         async move {

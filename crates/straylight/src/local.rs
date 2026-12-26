@@ -1,4 +1,5 @@
-//! The only place that uses non-Tor network connections: 127.0.0.1, always.
+//! Connections inside this computer: 127.0.0.1, always. The only other file with
+//! connections outside Tor is `direct.rs`, which is off unless asked for.
 #![allow(clippy::disallowed_methods)]
 use std::net::Ipv4Addr;
 use tokio::net::{TcpListener, TcpStream};

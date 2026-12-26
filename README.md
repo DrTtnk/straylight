@@ -25,7 +25,7 @@ No ports open to the Internet. No company in the middle. No account, nothing to 
 ## How it works, briefly
 Your devices talk through Tor. Messages hop across several volunteers' computers around the world, and no single one of them knows who you are, who you talk to and what you say. On top of that, Straylight encrypts everything from one of your devices to the other.
 
-If Tor does not work, Straylight stops. It never falls back to a direct connection.
+If Tor does not work, Straylight stops. It never falls back to a direct connection by itself.
 
 Straylight collects no data at all.
 
@@ -83,7 +83,7 @@ See who is there with `stray list`. Remove a device with `stray remove laptop`. 
 - What your devices say to each other: nobody in between can read it.
 - The door: whoever you did not invite stays out, even if they learn the address.
 - Whoever you remove stays out: the other devices move to new addresses on their own, and the ones that device knew stop working.
-- Your Internet address: Straylight does not tell it to your other devices.
+- Your Internet address: Straylight does not tell it to your other devices, unless you choose a [direct connection](#faster-without-tor-only-if-you-ask) with one of them.
 
 ## What it does not protect
 - **It does not make you invisible.** Whoever runs your connection can see that you use Tor.
@@ -98,6 +98,20 @@ See who is there with `stray list`. Remove a device with `stray remove laptop`. 
 
 ## How fast it is
 Fine for documents, photos, websites and terminals. Not for video or large backups: expect about half a megabyte per second at first, about one on files of 20 MB or more, and a delay of about one second. Big files travel over up to four Tor paths at once; `stray start --paths 1` keeps to a single one, slower and a bit more discreet. If a path breaks halfway, a download pauses and then carries on from where it was. The numbers are in [MEASUREMENTS.md](MEASUREMENTS.md).
+
+## Faster, without Tor: only if you ask
+Two devices that trust each other can talk directly. It is off, and it stays off unless you ask for it **on both**, naming the other one:
+```
+stray start --direct laptop      # on the home computer
+stray start --direct home-pc     # on the laptop
+```
+They still find and recognise each other through Tor. Then they switch, if the networks allow it, and `stray list` says `DIRECT`. No ports to open on the router, no company in between, and the contents stay encrypted in the same way.
+
+**What you give up, with that device only:**
+- each of the two learns the Internet address of the other, and removing it later does not make it forget;
+- whoever runs your connection can see that the two talk to each other, when and how much.
+
+It works inside the same home, and from outside when both have IPv6. Otherwise it stays on Tor, at the usual speed. If the direct connection drops, transfers go on over Tor. If Tor does not work, the direct one closes too. It is not remembered: start without `--direct` and everything goes through Tor again.
 
 ## Help Tor grow
 Everything Straylight does travels on bandwidth somebody donated. Do not waste it, and if it is useful to you, give some back:
@@ -123,6 +137,7 @@ cargo test                     # fast, without Tor
 cargo clippy --workspace --all-targets
 cargo build --release
 STRAY=target/release/stray e2e/tor-test.sh /tmp/test    # the real thing, over Tor
+STRAY=target/release/stray e2e/direct-test.sh /tmp/test2 # direct connections (KIND=4 for IPv4)
 ```
 
 Tor™ is a trademark of [The Tor Project](https://www.torproject.org/); all rights reserved. Straylight is an independent project: it is not endorsed or sponsored by, or affiliated with, The Tor Project.

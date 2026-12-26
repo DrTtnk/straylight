@@ -37,4 +37,4 @@ A stable version, and an app anyone can install.
 Chats between people in different groups, introductions between friends, iPhone, a public site kept separate from the private network.
 
 ## Not planned
-A worldwide list of users. Connections outside Tor. Statistics of any kind.
+A worldwide list of users. Connections outside Tor that nobody asked for. Statistics of any kind.

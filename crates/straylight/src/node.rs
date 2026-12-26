@@ -1,6 +1,7 @@
 //! A running device: list, links, exposed services.
 use crate::address::{Address, Mine, News, Signatures};
 use crate::channel::{self, BoxIo, InviteChannel};
+use crate::direct::{Card, Door};
 use crate::error::{Error, Result, user};
 use crate::invite::{self, Hello, Joined, Secret, Verdict};
 use crate::keys::{DeviceId, DeviceKeys, OwnerKey, Seed, Signed, from_code, to_code};
@@ -78,6 +79,14 @@ const EXTRA_RETRY: Duration = Duration::from_millis(if cfg!(test) { 500 } else {
 /// Streams with several lanes a single device can have towards us: they use more memory.
 const MAX_WIDE: usize = 8;
 
+/// After a direct connection fails, how long before trying again: doubles each time.
+const DIRECT_RETRY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 60_000 });
+const DIRECT_RETRY_MAX: Duration = Duration::from_secs(10 * 60);
+/// One that lasted this long was a good one.
+const DIRECT_GOOD: Duration = Duration::from_secs(120);
+/// Without Tor for this long, direct connections close too.
+const DIRECT_WITHOUT_TOR: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
+
 /// A service on another device, opened on 127.0.0.1.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Forward {
@@ -98,14 +107,18 @@ pub struct DeviceStatus {
     pub this: bool,
     pub owner: bool,
     pub connected: bool,
+    /// connected without Tor in between, right now
+    pub direct: bool,
 }
 /// The state to show to people.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NetworkStatus {
     pub network: String,
     pub mode: String,
-    /// the path in use; in Tor only mode it is always Tor
+    /// the path in use: always Tor, unless a direct connection was allowed and is open
     pub path: String,
+    /// the devices we allow a direct connection with
+    pub direct_with: Vec<String>,
     pub tor_ready: bool,
     pub tor: String,
     pub list_version: u64,
@@ -157,6 +170,8 @@ enum Request {
         id: StreamId,
         got: u64,
     },
+    /// May we meet without Tor? Carries no address: those come only after a yes.
+    Direct,
 }
 type StreamId = [u8; 16];
 /// A stream towards another device, or from it to one of our services.
@@ -172,6 +187,17 @@ enum Reply {
     Denied(String),
     /// how much of the stream has arrived
     Open(u64),
+    /// yes, and this is where I am
+    Direct(Card),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Main,
+    /// one more path for a big transfer
+    Extra,
+    /// not over Tor
+    Direct,
 }
 
 /// who can discover the address, and the switch that turns it off
@@ -198,6 +224,13 @@ struct Inner {
     extra_failures: Mutex<HashMap<DeviceId, u32>>,
     /// devices whose version only knows one path
     narrow: Mutex<HashSet<DeviceId>>,
+    /// devices that may learn our IP address; only in memory, chosen at every start
+    direct: Mutex<HashSet<DeviceId>>,
+    /// when we may try again to meet a device directly, and how many times it failed
+    direct_tries: Mutex<HashMap<DeviceId, (Instant, u32)>>,
+    /// held while we ask a device to meet directly, and while one that asked us is awaited
+    asking: Mutex<HashMap<DeviceId, Arc<AsyncMutex<()>>>>,
+    meeting: Mutex<HashMap<DeviceId, Arc<AsyncMutex<()>>>>,
     /// known addresses, ours included
     book: Mutex<BTreeMap<DeviceId, Address>>,
     mine: Mutex<Mine>,
@@ -492,6 +525,10 @@ impl Node {
             opened: Mutex::default(),
             extra_failures: Mutex::default(),
             narrow: Mutex::default(),
+            direct: Mutex::default(),
+            direct_tries: Mutex::default(),
+            asking: Mutex::default(),
+            meeting: Mutex::default(),
             acked: Mutex::default(),
             listeners: Mutex::default(),
             forwards: Mutex::default(),
@@ -541,16 +578,51 @@ impl Node {
         self.0.paths.store(n.clamp(1, MAX_LANES), Relaxed);
     }
 
+    /// Allows a direct connection, without Tor, with these devices and no others. It
+    /// opens only if they allow it with us too, and each learns the other's IP address.
+    /// Not remembered: after a restart everything goes through Tor again.
+    pub fn allow_direct(&self, devices: &[String]) -> Result<()> {
+        let r = self.roster();
+        let mut ids = HashSet::new();
+        for name in devices {
+            let id = r.named(name)?.id;
+            if id == self.0.me {
+                return user("this is the device you are already on");
+            }
+            ids.insert(id);
+        }
+        *lock(&self.0.direct) = ids;
+        for l in lock(&self.0.links).iter() {
+            if l.direct && !self.may_go_direct(&l.peer) {
+                l.close();
+            }
+        }
+        Ok(())
+    }
+
     pub fn status(&self) -> NetworkStatus {
         let (r, s) = (self.roster(), lock(&self.0.settings).clone());
         let (tor_ready, tor) = self.0.transport.status();
         let owner = r.owner_device == self.0.me;
+        let is_direct = |id| self.direct(id).is_some();
+        let mut direct_with = vec![];
+        for d in &r.devices {
+            if self.may_go_direct(&d.id) {
+                direct_with.push(d.name.clone());
+            }
+        }
         NetworkStatus {
             network: r.network_name.clone(),
             mode: match r.mode {
-                Mode::TorOnly => "Tor only".into(),
+                Mode::TorOnly if direct_with.is_empty() => "Tor only".into(),
+                Mode::TorOnly => "Tor, direct allowed".into(),
             },
-            path: "Tor".into(),
+            path: if r.devices.iter().any(|d| is_direct(&d.id)) {
+                "Tor and direct".into()
+            } else {
+                "Tor".into()
+            },
+            direct_with,
             tor_ready,
             tor,
             list_version: r.version,
@@ -564,6 +636,7 @@ impl Node {
                     this: d.id == self.0.me,
                     owner: d.id == r.owner_device,
                     connected: self.live(&d.id).is_some(),
+                    direct: is_direct(&d.id),
                 })
                 .collect(),
             exposed: s
@@ -747,6 +820,7 @@ impl Node {
         self.wait_fresh().await;
         let id = self.roster().named(device)?.id;
         let name = *crate::keys::random::<16>();
+        let started_on = self.direct(&id);
         let (link, theirs) = match self.ask_stream(&id, port, name, None).await {
             // the link was already dead: once more, on a new one
             Err(Error::Closed | Error::Timeout(_) | Error::Io(_)) => {
@@ -767,7 +841,8 @@ impl Node {
             let both = async {
                 tokio::join!(
                     me.widen(id, port, name, handle.clone()),
-                    me.reattach(id, port, name, handle.clone())
+                    me.reattach(id, port, name, handle.clone()),
+                    me.go_direct(id, port, name, handle.clone(), started_on)
                 )
             };
             let _ = over.run_until_cancelled(both).await;
@@ -855,7 +930,8 @@ impl Node {
             let big = moved >= BIG || (moved >= BIG / 4 && t > SLOW);
             let want = self.0.paths.load(Relaxed) - 1;
             lanes.retain(|(_, over)| !over.is_cancelled());
-            if !big || lanes.len() >= want || lock(&self.0.narrow).contains(&id) {
+            let other_ways = !lock(&self.0.narrow).contains(&id) && self.direct(&id).is_none();
+            if !big || lanes.len() >= want || !other_ways {
                 continue;
             }
             self.open_extra(&id, want);
@@ -925,7 +1001,7 @@ impl Node {
                 let t = Instant::now();
                 let io = me.call(&id).await?;
                 tracing::debug!("extra path ready in {:.1?}", t.elapsed());
-                me.register(io, id, true, true)
+                me.register(io, id, true, Kind::Extra)
             });
             let mut failed = 0;
             for r in futures::future::join_all(calls).await {
@@ -1256,11 +1332,9 @@ impl Node {
     fn live(&self, id: &DeviceId) -> Option<Arc<Link>> {
         let mut links = lock(&self.0.links);
         links.retain(|l| l.is_open());
-        links
-            .iter()
-            .rev()
-            .find(|l| l.peer == *id && !l.is_extra())
-            .cloned()
+        // the latest one, but a direct one comes first
+        let ours = links.iter().filter(|l| l.peer == *id && !l.is_extra());
+        ours.max_by_key(|l| l.direct).cloned()
     }
     /// The link to a device. The first to come up wins: our call,
     /// or theirs if they called us in the meantime.
@@ -1283,7 +1357,7 @@ impl Node {
             return Ok(l);
         }
         let io = self.call_until_answered(id).await?;
-        self.register(io, *id, true, false)
+        self.register(io, *id, true, Kind::Main)
     }
     /// A new path to a device, with more attempts on other paths while nobody answers.
     /// If the trouble is our own Tor we keep asking. If it is the other device, which may
@@ -1349,14 +1423,20 @@ impl Node {
         io: tokio::io::DuplexStream,
         id: DeviceId,
         dialed: bool,
-        extra: bool,
+        kind: Kind,
     ) -> Result<Arc<Link>> {
-        let (link, inbound) = Link::new(io, id, dialed, extra);
+        let (extra, direct) = (kind == Kind::Extra, kind == Kind::Direct);
+        let (link, inbound) = Link::new(io, id, dialed, extra, direct);
         lock(&self.0.links).push(link.clone());
         // check again after inserting: the list may have changed meanwhile
-        if self.roster().device(&id).is_none() || self.0.stop.is_cancelled() {
+        let allowed = self.roster().device(&id).is_some() && (!direct || self.may_go_direct(&id));
+        if !allowed || self.0.stop.is_cancelled() {
             link.close();
             return Err(Error::Security("device not registered"));
+        }
+        if kind == Kind::Main {
+            // it may have restarted, and changed its mind
+            lock(&self.0.direct_tries).remove(&id);
         }
         self.spawn(self.clone().serve_link(link.clone(), inbound));
         self.0.arrived.send_replace(());
@@ -1402,7 +1482,7 @@ impl Node {
                     me.roster().device(id).is_some()
                 })
                 .await;
-                match r.and_then(|(io, id)| me.register(io, id, false, false)) {
+                match r.and_then(|(io, id)| me.register(io, id, false, Kind::Main)) {
                     Ok(l) => tracing::debug!(peer = ?l.peer, "connected"),
                     Err(e) => tracing::info!("entry refused: {e}"),
                 }
@@ -1425,6 +1505,7 @@ impl Node {
             .map_err(|_| Error::Timeout("request"))??;
         match q {
             Request::Ping => channel::send(&mut s, &Reply::Ok).await,
+            Request::Direct => self.meet(link, s).await,
             Request::Sync(n) => {
                 self.offer(&link.peer, *n).await?;
                 channel::send(&mut s, &Reply::News(Box::new(self.news()))).await
@@ -1496,6 +1577,9 @@ impl Node {
                     let why = "no more lanes for this stream".to_owned();
                     return channel::send(&mut s, &Reply::Denied(why)).await;
                 };
+                if link.direct {
+                    return Err(Error::Security("a direct link has one lane"));
+                }
                 link.extra.store(true, Relaxed);
                 h.go_wide();
                 channel::send(&mut s, &Reply::Open(h.got())).await?;
@@ -1503,12 +1587,151 @@ impl Node {
             }
         }
     }
+
+    // ---------- without Tor, only if both sides want it ----------
+
+    fn may_go_direct(&self, id: &DeviceId) -> bool {
+        lock(&self.0.direct).contains(id) && self.roster().device(id).is_some()
+    }
+    fn direct(&self, id: &DeviceId) -> Option<Arc<Link>> {
+        self.live(id).filter(|l| l.direct)
+    }
+    /// Moves a stream to a direct link as soon as there is one, and again after each drop.
+    /// Meanwhile it goes on over Tor.
+    async fn go_direct(
+        &self,
+        id: DeviceId,
+        port: u16,
+        name: StreamId,
+        h: resume::Handle,
+        mut on: Option<Arc<Link>>,
+    ) {
+        let mut news = self.0.arrived.subscribe();
+        while self.may_go_direct(&id) {
+            let Some(link) = self.direct(&id) else {
+                self.try_direct(id);
+                let _ = timeout(DIRECT_RETRY / 10, news.changed()).await;
+                continue;
+            };
+            if on.as_ref().is_none_or(|l| !Arc::ptr_eq(l, &link)) {
+                let q = Request::Open {
+                    port,
+                    id: name,
+                    got: h.got(),
+                    again: true,
+                };
+                if let Ok((s, Reply::Open(theirs))) = self.ask_on(&link, &q).await {
+                    if h.attach(s, theirs).await.is_err() {
+                        return;
+                    }
+                    // pieces entrusted to slow paths would hold up all the others
+                    for l in self.extra(&id) {
+                        l.close();
+                    }
+                }
+                on = Some(link.clone());
+            }
+            link.closed.cancelled().await;
+        }
+    }
+    /// Asks, over Tor, for a direct connection, unless it is too soon.
+    fn try_direct(&self, id: DeviceId) {
+        let line = lock(&self.0.asking).entry(id).or_default().clone();
+        let Ok(busy) = line.try_lock_owned() else {
+            return; // already at it
+        };
+        {
+            let mut all = lock(&self.0.direct_tries);
+            let (next, failures) = all.entry(id).or_insert((Instant::now(), 0));
+            if *next > Instant::now() {
+                return;
+            }
+            let wait = DIRECT_RETRY * 2u32.pow((*failures).min(10));
+            *next = Instant::now() + wait.min(DIRECT_RETRY_MAX);
+            *failures += 1;
+        }
+        let me = self.clone();
+        self.spawn(async move {
+            let r = me.ask_direct(&id).await;
+            drop(busy);
+            match r {
+                Ok(l) => me.watch_direct(l).await,
+                Err(e) => tracing::debug!("no direct connection: {e}"),
+            }
+        });
+    }
+    async fn ask_direct(&self, id: &DeviceId) -> Result<Arc<Link>> {
+        let link = self.link_to(id).await?;
+        if link.direct {
+            return Ok(link);
+        }
+        let (mut s, reply) = self.ask_on(&link, &Request::Direct).await?;
+        let Reply::Direct(theirs) = reply else {
+            return Err(Error::Timeout("the other device does not allow it"));
+        };
+        // they agree, so now they may know where we are
+        let door = Door::open()?;
+        channel::send(&mut s, &door.card()).await?;
+        let io = door.call(theirs).await?;
+        let r = self.roster();
+        let io = channel::dial(io, &r.network, &self.0.keys.device, id).await?;
+        self.register(io, *id, true, Kind::Direct)
+    }
+    /// Somebody asks to meet us without Tor.
+    async fn meet(&self, link: &Link, mut s: Raw) -> Result<()> {
+        let id = link.peer;
+        // when both ask at the same moment, one of the two requests is enough
+        let line = lock(&self.0.asking).entry(id).or_default().clone();
+        let ours_goes_first = self.0.me < id && line.try_lock().is_err();
+        let one = lock(&self.0.meeting).entry(id).or_default().clone();
+        let one = one.try_lock_owned();
+        if link.direct
+            || !self.may_go_direct(&id)
+            || self.direct(&id).is_some()
+            || ours_goes_first
+            || one.is_err()
+            || !self.0.transport.status().0
+        {
+            let why = "no direct connection with this device".to_owned();
+            return channel::send(&mut s, &Reply::Denied(why)).await;
+        }
+        let door = Door::open()?;
+        channel::send(&mut s, &Reply::Direct(door.card())).await?;
+        let theirs: Card = timeout(REPLY_TIME, channel::receive(&mut s))
+            .await
+            .map_err(|_| Error::Timeout("request"))??;
+        let io = door.wait(theirs).await?;
+        let network = self.roster().network.clone();
+        let (io, _) = channel::answer(io, &network, &self.0.keys.device, |x| {
+            *x == id && self.may_go_direct(x)
+        })
+        .await?;
+        let l = self.register(io, id, false, Kind::Direct)?;
+        drop((one, s)); // the link over Tor is free to rest
+        self.watch_direct(l).await;
+        Ok(())
+    }
+    /// Remembers whether a direct connection was a good one: if so, the next attempt
+    /// need not wait.
+    async fn watch_direct(&self, l: Arc<Link>) {
+        tracing::info!("direct connection open");
+        l.closed.cancelled().await;
+        tracing::info!("direct connection closed, back to Tor");
+        if l.since.elapsed() > DIRECT_GOOD {
+            lock(&self.0.direct_tries).remove(&l.peer);
+        }
+    }
     /// Keeps useful links alive, lets go of the others.
     async fn keep_links(self) {
         // by link: a device can have several
         let mut pinged: HashMap<usize, Instant> = HashMap::new();
+        let mut tor_seen = Instant::now();
         loop {
             sleep(LOOK_EVERY).await;
+            if self.0.transport.status().0 {
+                tor_seen = Instant::now();
+            }
+            let without_tor = tor_seen.elapsed() > DIRECT_WITHOUT_TOR;
             {
                 let _guard = self.0.updating.lock().await;
                 if let Err(e) = self.tidy_addresses() {
@@ -1533,7 +1756,9 @@ impl Node {
                 let due = pinged
                     .get(&key(&l))
                     .is_none_or(|t| t.elapsed() > PING_EVERY);
-                if (l.dialed && idle && (l.is_extra() || !wanted.contains(&l.peer)))
+                let kept = !l.is_extra() && !l.direct && wanted.contains(&l.peer);
+                if (l.dialed && idle && !kept)
+                    || (l.direct && without_tor)
                     || (!l.dialed && l.silent_for() > ABANDONED)
                 {
                     l.close();

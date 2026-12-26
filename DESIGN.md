@@ -1,5 +1,5 @@
 # Design
-Status: version 0.4.0. Covers the Tor only mode, the only one that exists. Numbers are in [MEASUREMENTS.md](MEASUREMENTS.md).
+Status: version 0.4.0. Everything goes through Tor; the one exception, off by default, is in "Direct connections". Numbers are in [MEASUREMENTS.md](MEASUREMENTS.md).
 
 ## Choices
 | Topic | Choice | Why |
@@ -9,7 +9,7 @@ Status: version 0.4.0. Covers the Tor only mode, the only one that exists. Numbe
 | Large files | Up to four paths at once, only while a lot is going through | About twice as fast. Eight or twelve do not help. `stray start --paths 1` turns it off |
 | Encryption between devices | Noise, through `snow`; streams with `yamux` | Known and proven. It comes on top of Tor's own |
 | Network | Names and ports. No private IPs for now | No administrator rights |
-| Mode | Chosen at creation, cannot change | Nobody can downgrade a Tor only network |
+| Mode | Tor only. Each device can allow a direct connection with devices it names, until it restarts | Nobody can take a device off Tor from outside, not even the owner: it takes a command on both |
 | Tor path | Full defence (`vanguards` in Full mode) | An option Arti provides; its default is the light one. Makes it harder to walk back hop by hop to our IP. Costs about 40% of file speed |
 | Compression | None | Risk of leaking information, little gain on files that are already compressed |
 | Licence | MIT or Apache-2.0, at your choice | Same as Arti and iroh |
@@ -55,10 +55,23 @@ A big file is cut into numbered pieces that travel over up to four links between
 
 **What it costs.** Each path crosses other relays, so a few more of them see that something is going through, though not who or what. All paths enter Tor from the same place. Tor's own study of using several paths (proposal 329) warns that this may help someone who watches both ends to match them. A registered device could already make us open paths by connecting again and again, so for that attack nothing new is given away. This is our reading, not a proof: an outside review should look at it. Whoever prefers discretion to speed uses `--paths 1`.
 
+## Direct connections
+Off by default. With `stray start --direct NAME` **on both devices** the two may talk without Tor (`direct.rs`, the only file that does). Without the option no port is opened and no address is sent.
+1. The two are already connected over Tor, so they have recognised each other.
+2. One asks "may we?", without an address. The other says no unless it was started naming that very device.
+3. If yes, they exchange over Tor their IP addresses and a certificate made for this occasion. Each has opened a UDP port with a random number, which stays silent to any address but the agreed one.
+4. One calls and the other sends one-byte packets, so that both firewalls see an answer to something that went out. No router settings, no outside helper.
+5. QUIC (`quinn`) carries the bytes. **Inside it runs the same Noise channel used over Tor**, and that is what decides who is on the other side and protects the contents.
+6. Streams already open move over without losing their place. If the direct link goes silent for 10 s they go back to Tor, and a new attempt is made after 1, 2, 4… up to 10 minutes. After 3 minutes without use it closes.
+
+**What it costs**, with that device only: it learns our IP address, and does not forget it when removed; whoever runs either connection, or watches the network, sees that the two talk, when and how much. A device could also tell others the address it learned.
+
+**Limits.** An address is the one the computer would use to go out: with IPv4 behind a router it only works inside the same home, because finding the outside address would take a server run by somebody. From outside it takes IPv6 on both sides. When the two are in different places, a few packets may reach whoever has the same IPv4 address on the local network: they carry no names and no keys of ours. IP addresses are never written on disk, on screen or in the logs, not even the detailed ones.
+
 ## Failures
 | What happens | Effect |
 |---|---|
-| Tor blocked or down | We stop and say so. Never a direct connection |
+| Tor blocked or down | We stop and say so. No direct connection is opened, and those already open close within about a minute |
 | Owner off | The network works, without invites or removals |
 | Owner lost | The recovery key names another one. Without it, start a new network |
 | A call gets no answer for 15 s | Another one starts on a new path, without giving up the first; the same after 30 s, then no more. The first to answer wins |
@@ -68,7 +81,7 @@ A big file is cut into numbered pieces that travel over up to four links between
 | Other device away for more than 150 s, or restarted | The stream fails, with an error and never as a normal end |
 
 ## What it protects and what it does not
-**Protects:** contents, keeping strangers out, the IP address from other devices.
+**Protects:** contents, keeping strangers out, the IP address from other devices (except those named with `--direct`).
 
 **Does not protect:**
 - from a registered device that is infected or malicious;
@@ -85,12 +98,12 @@ A big file is cut into numbered pieces that travel over up to four links between
 | Message, round trip | 0.5 s | 2 s |
 | 10 MB file | 1 MB/s | 0.4 MB/s |
 | Removal, connected devices | 1 s | 3 s |
-| Destinations outside Tor | 0 | 0 |
+| Destinations outside Tor, without `--direct` | 0 | 0 |
 
 Version 0.4.0 reaches the typical speed only on files of about 20 MB or more, because the extra paths take a few seconds to open, and still misses the delay targets: that is the price of the full path defence.
 
 ## Out of scope for now
-Hybrid mode, private IPs, Android, graphical interface, sending files, networks where Tor is blocked. Linux only, command line only. `start` has to stay open: the other commands talk to it.
+Direct connections between two IPv4 homes, private IPs, Android, graphical interface, sending files, networks where Tor is blocked. Linux only, command line only. `start` has to stay open: the other commands talk to it.
 
 ## Still open
 - Some paths are very slow from the start (about 3 in 84 stay under 0.06 MB/s). Big files now get help from other paths. Everything else stays on the slow one: we only leave a path when it goes silent. Leaving slow ones too would mean more paths, and a hostile relay could use that to push us towards others: to be studied first.
