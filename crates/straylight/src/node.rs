@@ -30,6 +30,8 @@ const SETTINGS: &str = "settings.json";
 const MINE: &str = "address.json";
 const BOOK: &str = "addresses.json";
 const WEB: &str = "web-certificate.json";
+/// How long a browser stays on an empty page before we say what is going on.
+const PATIENCE: Duration = Duration::from_secs(4);
 
 const DIAL_TIME: Duration = Duration::from_secs(75);
 /// A call usually gets through in 3-10 s. After this long the path is probably lost
@@ -1044,7 +1046,19 @@ impl Node {
             );
             return Ok(s.write_all(&p).await?);
         };
-        match self.open(&f.device, f.port).await {
+        let (me, d, port) = (self.clone(), f.device.clone(), f.port);
+        // on its own, so that it goes on while the visitor sees the waiting page
+        let mut there = tokio::spawn(async move { me.open(&d, port).await });
+        let patience = if names::is_visit(&head) {
+            PATIENCE
+        } else {
+            Duration::MAX
+        };
+        let Ok(there) = timeout(patience, &mut there).await else {
+            return Ok(s.write_all(&names::wait_page(&f.device)).await?);
+        };
+        let there = there.map_err(|_| Error::Timeout("request"))?;
+        match there {
             Ok(mut there) => {
                 there.write_all(&head).await?;
                 there.flush().await?;

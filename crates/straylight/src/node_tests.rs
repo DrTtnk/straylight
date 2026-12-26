@@ -1100,11 +1100,14 @@ async fn site(says: &'static str) -> u16 {
     port
 }
 async fn ask(s: &mut (impl AsyncRead + AsyncWrite + Unpin), host: &str) -> String {
+    ask_for(s, host, 5).await
+}
+async fn ask_for(s: &mut (impl AsyncRead + AsyncWrite + Unpin), host: &str, secs: u64) -> String {
     let q = format!("GET /a?b HTTP/1.1\r\nHost: {host}\r\n\r\n");
     s.write_all(q.as_bytes()).await.unwrap();
     s.flush().await.unwrap();
     let mut a = vec![];
-    let r = timeout(Duration::from_secs(5), s.read_to_end(&mut a)).await;
+    let r = timeout(Duration::from_secs(secs), s.read_to_end(&mut a)).await;
     let _ = r.expect("an answer, and then the end");
     String::from_utf8(a).unwrap()
 }
@@ -1212,4 +1215,41 @@ async fn a_domain_with_its_certificate() {
     assert!(local::connect(n.https).await.is_err());
     let page = browse(n.http, "photos.home.localhost").await;
     assert!(page.contains("photos for"), "{page}");
+}
+
+#[tokio::test]
+async fn a_browser_is_told_to_wait() {
+    let hub = Hub::default();
+    let (a, _) = owner(&hub).await;
+    let b = join(&hub, &a.node, "laptop").await;
+    let photos = site("photos").await;
+    a.node.expose(photos).unwrap();
+    b.node.connect("pc", photos, None).await.unwrap();
+    b.node.name_service("pc", photos, "photos").unwrap();
+    let door = b.node.serve_names().await.unwrap().http;
+    // from now on nobody gets through Tor
+    let slow = |n| {
+        for p in [&a, &b] {
+            p.net.lost.store(n, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    slow(1_000_000);
+    for l in lock(&b.node.0.links).drain(..) {
+        l.close()
+    }
+    let gone = || a.node.live(&b.node.0.me).is_none() && b.node.live(&a.node.0.me).is_none();
+    eventually("closed", gone).await;
+    let visit = "photos.home.localhost\r\nAccept: text/html,*/*";
+    let page = ask_for(&mut local::connect(door).await.unwrap(), visit, 8).await;
+    assert!(page.starts_with("HTTP/1.1 503"), "{page}");
+    assert!(page.contains("\r\nRefresh: 2\r\n"), "{page}");
+    slow(0);
+    for _ in 0..10 {
+        let page = ask_for(&mut local::connect(door).await.unwrap(), visit, 8).await;
+        if page.contains("photos for") {
+            return;
+        }
+        assert!(page.starts_with("HTTP/1.1 503"), "{page}");
+    }
+    panic!("the page never came");
 }

@@ -120,7 +120,7 @@ pub(crate) fn label<'a>(host: &'a str, base: &str) -> Option<&'a str> {
 /// An answer of our own. `title` and `body` are HTML already.
 pub(crate) fn page(status: &str, title: &str, body: &str) -> Vec<u8> {
     let html = format!(
-        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>{title}</title><body style=\"font:18px/1.6 system-ui;max-width:34em;margin:3em auto;padding:0 1em\"><h1>{title}</h1>{body}</body></html>"
+        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><meta name=color-scheme content=\"light dark\"><title>{title}</title><style>html{{background:#fff;color:#111}}a{{color:#06c}}@media(prefers-color-scheme:dark){{html{{background:#181818;color:#eee}}a{{color:#8cf}}}}</style><body style=\"font:18px/1.6 system-ui;max-width:34em;margin:3em auto;padding:0 1em\"><h1>{title}</h1>{body}</body></html>"
     );
     // no scripts, no pictures, not inside other pages: this one needs nothing
     format!(
@@ -128,6 +128,27 @@ pub(crate) fn page(status: &str, title: &str, body: &str) -> Vec<u8> {
         html.len()
     )
     .into_bytes()
+}
+/// Whether somebody is looking at a screen that would stay empty: a browser opening a page.
+pub(crate) fn is_visit(head: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(head).to_ascii_lowercase();
+    head.starts_with("get ")
+        && head
+            .lines()
+            .any(|l| l.starts_with("accept:") && l.contains("text/html"))
+}
+/// Asks to try again by itself.
+pub(crate) fn wait_page(device: &str) -> Vec<u8> {
+    let body = format!(
+        "<p>Looking for <b>{device}</b> through Tor. The first time can take a minute; this page tries again by itself."
+    );
+    let p = page(
+        "503 Service Unavailable\r\nRefresh: 2",
+        "Connecting…",
+        &body,
+    );
+    debug_assert!(p.starts_with(b"HTTP/1.1 503"));
+    p
 }
 /// Words from elsewhere, harmless inside a page.
 pub(crate) fn text(s: &str) -> String {
