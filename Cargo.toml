@@ -1,6 +1,7 @@
 [workspace]
 members = ["crates/straylight", "crates/stray", "crates/demo"]
 resolver = "3"
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.4.0"
@@ -23,3 +24,7 @@ strip = true
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
+
+# one line corrected by its own authors, not released yet: see vendor/README.md
+[patch.crates-io]
+tor-circmgr = { path = "vendor/tor-circmgr" }

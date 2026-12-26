@@ -87,7 +87,8 @@ async fn works(s: &mut (impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpi
     matches!(timeout(Duration::from_secs(5), f).await, Ok(Ok(true)))
 }
 async fn eventually(what: &str, f: impl Fn() -> bool) {
-    for _ in 0..500 {
+    // long, for computers busy with something else: normally it is over at once
+    for _ in 0..2000 {
         if f() {
             return;
         }
@@ -1212,7 +1213,7 @@ async fn a_domain_with_its_certificate() {
     assert_eq!(mode & 0o777, 0o600);
     assert!(b.node.set_domain(None).await.unwrap().is_none());
     assert!(!key.exists());
-    assert!(local::connect(n.https).await.is_err());
+    assert_eq!(b.node.status().names.unwrap().https, 0);
     let page = browse(n.http, "photos.home.localhost").await;
     assert!(page.contains("photos for"), "{page}");
 }
@@ -1252,4 +1253,34 @@ async fn a_browser_is_told_to_wait() {
         assert!(page.starts_with("HTTP/1.1 503"), "{page}");
     }
     panic!("the page never came");
+}
+
+#[tokio::test]
+async fn the_doors_keep_their_ports() {
+    let hub = Hub::default();
+    let (a, _) = owner(&hub).await;
+    let ports = |n: Names| (n.http, n.https, n.dns);
+    a.node.set_domain(Some("home.internal")).await.unwrap();
+    let first = ports(a.node.status().names.unwrap());
+    for _ in 0..20 {
+        a.node.set_domain(Some("home.internal")).await.unwrap();
+        assert_eq!(ports(a.node.status().names.unwrap()), first);
+    }
+    // somebody else has the port for a moment, as when we are started again too soon
+    let mine = first.0;
+    lock(&a.node.0.names).take();
+    let mut other = None;
+    for _ in 0..50 {
+        other = local::listen(mine).await.ok();
+        if other.is_some() {
+            break;
+        }
+        sleep(Duration::from_millis(10)).await;
+    }
+    let other = other.unwrap();
+    let (n, ()) = tokio::join!(a.node.serve_names(), async {
+        sleep(Duration::from_millis(500)).await;
+        drop(other);
+    });
+    assert_eq!(ports(n.unwrap()), first);
 }

@@ -1,5 +1,7 @@
 # Straylight
 
+> **This is the `next` branch: what is being tried now, not a release.** On top of 0.4.0 it has names instead of port numbers, https on a domain of your own, optional direct connections, and a faster return after a network cut. Details may change. No outside expert has reviewed it. It carries one corrected line of Arti: see [vendor](vendor/README.md).
+
 **Take back the free network.**
 
 Tor is thousands of computers lent by volunteers so that people can talk without being watched. Somewhere along the way it got a scary reputation, and most people never tried it.

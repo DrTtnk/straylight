@@ -13,7 +13,9 @@ A clean Debian 13 in a virtual machine, two devices in it, real Tor, real browse
 
 **On Android** (emulator, Android 15, a test app that is not published): the app is a VPN for four pretend addresses only, everything else keeps its way. Chrome opens `https://foto.casa.internal` and says that the connection is secure, once the certificate has been added by hand in the settings. 20 MB arrive identical; ordinary sites still open; it comes back after a network cut and after the program is killed. DuckDuckGo never accepts certificates added by hand: it warns, and whoever goes on gets a black page. With the app off, questions about our names do leave the phone: Android offers no way to keep them in.
 
-**Not tested:** a real phone, other systems, browsers installed as Snap or Flatpak, a browser with its own “secure DNS”.
+On a real phone, at home, with the PC in an office: Chrome opened the page by name. There the certificate had not been added yet, so without the padlock.
+
+**Not tested:** other systems, browsers installed as Snap or Flatpak, a browser with its own “secure DNS”.
 
 ## Direct connections, not released yet — 26 December 2026
 `e2e/direct-test.sh`: three isolated devices on one computer, real Tor, a firewall on each that drops whatever was not asked for (checked), and a simulated cable between them with a delay of 20 ms there and back. Three runs that ended well: IPv4, IPv4 with 0.4.0 as third device, IPv6. A fourth, over IPv6, went well too except for the last row: the test itself had not put the address back.
@@ -52,7 +54,7 @@ The meeting worked both times the two devices got to it, in less than half a sec
 - 1.4-2.4 MB/s. A well-known commercial VPN between the same two devices: 1.2-2.3. The home connection is the limit.
 - This phone's own battery saver stops apps in the background. It let this one live only after “manage manually” was chosen for it.
 
-**A fault, still there: the processor works for nothing.** Ten minutes after the start, with a direct connection allowed, use goes up and stays up: 687 s of processor in those 98 minutes on the phone. The cause is in Arti 0.49.0, which checks the age of its paths against an instant that never moves on, and so starts again at once, for ever. Its authors have already corrected it; the correction is not in a version yet. Two pairs side by side on a PC, one with only that line changed: after ten minutes 12-17 hundredths of a second of processor every 28 s against 1-3. The corrected one has not been tried on the phone. We wait for the next Arti before releasing this.
+**A fault found this way: the processor worked for nothing.** From ten minutes after the start, with a direct connection allowed, use went up and stayed up: 687 s of processor in those 98 minutes on the phone. The cause is in Arti 0.49.0, which checks the age of its paths against an instant that never moves on, and so starts again at once, for ever. Its authors have already corrected it, but not in a version yet: until then we carry that piece with their line in it (`vendor/README.md`). Two pairs side by side on a PC, one with only that line changed: after ten minutes 12-17 hundredths of a second of processor every 28 s against 1-3. On the phone the difference has not been measured yet.
 
 **Not tested:** other routers, a real provider with IPv6. The speed in the first table is that of one computer talking to itself.
 
@@ -68,7 +70,7 @@ The meeting worked both times the two devices got to it, in less than half a sec
 
 Cause: after a cut Arti believes that its first relays are down, and refuses at once for a minute or two. Repeated cuts make it worse, so this is a hard case. This table, the traffic of the one device and the Android test come from the build just before the last: after it only the restart rule and some log lines changed.
 
-**Traffic of a device that stays on.** One device, one of whose introduction points never answers, with a guest looking for it all the time: from 515 to 85 KB a minute. In 14 hours 0.4.0 had restarted that service 145 times, nearly always for nothing. The first 8 minutes after a start still cost as much as before (527 KB a minute). With healthy introduction points the two versions use the same: 5.3-10.3 and 6.0-7.2 MB in 35 minutes, six devices each.
+**Traffic of a device that stays on.** One device, one of whose introduction points never answers, with a guest looking for it all the time: from 515 to 85 KB a minute. **Provisional:** one device only, and longer tests under way may correct it. In 14 hours 0.4.0 had restarted that service 145 times, nearly always for nothing. The first 8 minutes after a start still cost as much as before (527 KB a minute). With healthy introduction points the two versions use the same: 5.3-10.3 and 6.0-7.2 MB in 35 minutes, six devices each.
 
 **Is a device that stays on always found?** A guest starts from zero every minute, for 35 minutes, six pairs for each version: found 280 times out of 280 with 0.4.0 and 265 out of 265 now, typically in 4.5 and 5.3 s. More than 12 s: 2 and 34 times. That looked like a fault of the new version, so we swapped the programs between the same devices: guests, 22 slow out of 259 with 0.4.0 and 19 out of 259 now; devices that stay on, 27 out of 268 and 14 out of 317. It depends on the pair and the relays it was given, not on the version.
 

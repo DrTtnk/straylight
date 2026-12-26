@@ -30,6 +30,8 @@ const SETTINGS: &str = "settings.json";
 const MINE: &str = "address.json";
 const BOOK: &str = "addresses.json";
 const WEB: &str = "web-certificate.json";
+/// Open while this lives, and what to wait for before the ports are free again.
+type Doors = (DropGuard, Vec<tokio::task::JoinHandle<Option<()>>>);
 /// How long a browser stays on an empty page before we say what is going on.
 const PATIENCE: Duration = Duration::from_secs(4);
 
@@ -277,7 +279,7 @@ struct Inner {
     listeners: Mutex<HashMap<String, Listening>>,
     forwards: Mutex<HashMap<u16, DropGuard>>,
     /// the doors that answer by name, while they are open
-    names: Mutex<Option<DropGuard>>,
+    names: Mutex<Option<Doors>>,
     /// serialises changes to the list and to the addresses
     updating: AsyncMutex<()>,
     stop: CancellationToken,
@@ -895,31 +897,39 @@ impl Node {
         let mut n = lock(&self.0.settings).names.clone();
         let web = self.0.store.load::<Authority>(WEB)?;
         n.domain = web.as_ref().map(|a| a.domain().to_owned());
+        // the old doors, if any, let go of their ports first
+        let old = lock(&self.0.names).take();
+        if let Some((guard, tasks)) = old {
+            drop(guard);
+            futures::future::join_all(tasks).await;
+        }
         let stop = self.0.stop.child_token();
         let http = local::listen_near(&mut n.http, 7777).await?;
-        self.doorman(http, None, &stop);
+        let mut tasks = vec![self.doorman(http, None, &stop)];
         if let Some(a) = web {
             let https = local::listen_near(&mut n.https, 7443).await?;
-            self.doorman(https, Some(a.acceptor()?), &stop);
+            tasks.push(self.doorman(https, Some(a.acceptor()?), &stop));
             let dns = local::dns_near(&mut n.dns, 7753).await?;
             let domain = a.domain().to_owned();
-            tokio::spawn(stop.clone().run_until_cancelled_owned(async move {
-                let mut b = [0; 512];
-                loop {
-                    let Ok((len, from)) = dns.recv_from(&mut b).await else {
-                        sleep(Duration::from_millis(100)).await;
-                        continue;
-                    };
-                    if let Some(a) = names::dns_answer(&b[..len], &domain) {
-                        let _ = dns.send_to(&a, from).await;
+            tasks.push(tokio::spawn(stop.clone().run_until_cancelled_owned(
+                async move {
+                    let mut b = [0; 512];
+                    loop {
+                        let Ok((len, from)) = dns.recv_from(&mut b).await else {
+                            sleep(Duration::from_millis(100)).await;
+                            continue;
+                        };
+                        if let Some(a) = names::dns_answer(&b[..len], &domain) {
+                            let _ = dns.send_to(&a, from).await;
+                        }
                     }
-                }
-            }));
+                },
+            )));
         } else {
             (n.https, n.dns) = (0, 0);
         }
         self.settings(|s| s.names = n.clone())?;
-        *lock(&self.0.names) = Some(stop.drop_guard());
+        *lock(&self.0.names) = Some((stop.drop_guard(), tasks));
         Ok(n)
     }
     /// Chooses the domain for our names, for example `home.internal`, and makes a
@@ -942,8 +952,6 @@ impl Node {
                 Some(a.pem())
             }
         };
-        lock(&self.0.names).take();
-        sleep(Duration::from_millis(50)).await; // the old doors let go of the ports
         let n = self.serve_names().await?;
         Ok(made.zip(names::setup_script(&n)))
     }
@@ -957,7 +965,7 @@ impl Node {
         l: tokio::net::TcpListener,
         tls: Option<futures_rustls::TlsAcceptor>,
         stop: &CancellationToken,
-    ) {
+    ) -> tokio::task::JoinHandle<Option<()>> {
         use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
         let (me, inner) = (self.clone(), stop.clone());
         tokio::spawn(stop.clone().run_until_cancelled_owned(async move {
@@ -985,7 +993,7 @@ impl Node {
                     }
                 }));
             }
-        }));
+        }))
     }
     /// Reads the name in a request and leads it to the right service.
     async fn let_in(&self, mut s: impl AsyncRead + AsyncWrite + Unpin, safe: bool) -> Result<()> {
