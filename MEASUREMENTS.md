@@ -11,7 +11,7 @@ A clean Debian 13 in a virtual machine, two devices in it, real Tor, real browse
 - Going back leaves nothing: no service, no address, no certificate in the browsers, no key.
 - A certificate signed with our key for another site, or for an IP address, is refused (automatic test, not in the browsers).
 
-**On Android** (emulator, Android 15, a test app that is not published): the app is a VPN for four pretend addresses only, everything else keeps its way. Chrome opens `https://foto.casa.internal` and says that the connection is secure, once the certificate has been added by hand in the settings. 20 MB arrive identical; ordinary sites still open; it comes back after a network cut and after the program is killed. With the app off, questions about our names do leave the phone: Android offers no way to keep them in.
+**On Android** (emulator, Android 15, a test app that is not published): the app is a VPN for four pretend addresses only, everything else keeps its way. Chrome opens `https://foto.casa.internal` and says that the connection is secure, once the certificate has been added by hand in the settings. 20 MB arrive identical; ordinary sites still open; it comes back after a network cut and after the program is killed. DuckDuckGo never accepts certificates added by hand: it warns, and whoever goes on gets a black page. With the app off, questions about our names do leave the phone: Android offers no way to keep them in.
 
 **Not tested:** a real phone, other systems, browsers installed as Snap or Flatpak, a browser with its own “secure DNS”.
 
