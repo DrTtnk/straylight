@@ -1,7 +1,5 @@
-//! Local demo: a "home PC" and a "laptop" inside one program, using the real
-//! library and real Tor. Everything stays on 127.0.0.1 and in a temporary folder
-//! that is deleted on exit. Only if whoever starts it asks for it, the page also
-//! opens on a second address: `demo 7777 ADDRESS`.
+//! Local demo: a "home PC" and a "laptop" in one program, over real Tor. Uses 127.0.0.1 and a
+//! temporary folder. `demo 7777 ADDRESS` opens the page on a second address too.
 use anyhow::{Context, Result, bail};
 use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, header};
@@ -18,7 +16,6 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
-/// What the page shows.
 #[derive(Clone, Default, Serialize)]
 struct View {
     /// off, starting, on
@@ -42,7 +39,7 @@ struct Demo {
     pc: Option<Node>,
     laptop: Option<Node>,
     confirm: Option<oneshot::Sender<bool>>,
-    /// changes at every restart: old work does not touch the new state
+    /// changes at every restart, so old work does not touch the new state
     run: u32,
     laptops: u32,
 }
@@ -50,7 +47,7 @@ struct Demo {
 struct App {
     demo: Arc<Mutex<Demo>>,
     dir: Arc<tempfile::TempDir>,
-    /// names the page may be called by
+    /// accepted `Host` names
     hosts: Arc<Vec<String>>,
     photos_port: u16,
 }
@@ -60,7 +57,7 @@ impl App {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    /// Changes the state only if this is still the same demo run.
+    /// Only if this is still the same run.
     fn update(&self, run: u32, f: impl FnOnce(&mut Demo)) -> bool {
         let mut d = self.lock();
         let same = d.run == run;
@@ -72,7 +69,6 @@ impl App {
     fn folder(&self, name: &str, run: u32) -> std::path::PathBuf {
         self.dir.path().join(format!("{name}-{run}"))
     }
-    /// Runs in the background and shows any error on the page.
     fn background(
         &self,
         run: u32,
@@ -179,7 +175,7 @@ async fn act(app: &App, what: &str) -> Result<()> {
                         d.view.laptop = "starting";
                         d.view.number_laptop.clear();
                     });
-                    // the link used to join must let go of the folder first
+                    // the joining link must let go of the folder first
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     let node = Node::start(&dir).await?;
                     if !me.update(run, |d| {
@@ -277,7 +273,7 @@ async fn view(State(app): State<App>) -> Json<View> {
     });
     Json(v)
 }
-/// Another site open in the browser must not be able to drive the demo.
+/// Another site open in the browser must not drive the demo.
 async fn only_this_page(State(app): State<App>, r: Request, next: Next) -> Response {
     let host = r
         .headers()
@@ -291,7 +287,7 @@ async fn only_this_page(State(app): State<App>, r: Request, next: Next) -> Respo
     next.run(r).await
 }
 
-/// The home PC's "photos": drawn landscapes, one per number.
+/// Drawn landscapes, one per number.
 async fn photo(Path(n): Path<u32>) -> Response {
     let scenes = [
         ("#ffd9a0", "#ff9e6d", "#fff3c9", "#5d6b9c", "#38436b"),
@@ -323,8 +319,7 @@ async fn photo(Path(n): Path<u32>) -> Response {
         .into_response()
 }
 
-/// Fetches the photo from the local port Straylight opened on the laptop: the trip
-/// through Tor is the real one, the page gets it once it has arrived.
+/// Fetches the photo through the port opened on the laptop, over real Tor.
 async fn arrived(State(app): State<App>, Path(n): Path<u32>) -> Response {
     let Some(port) = app.lock().view.port else {
         return StatusCode::NOT_FOUND.into_response();

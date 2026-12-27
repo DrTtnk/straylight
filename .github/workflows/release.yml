@@ -20,6 +20,8 @@ jobs:
           echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
       - name: The tag must match the version
         run: test "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="stray").version')" = "$GITHUB_REF_NAME"
+      - name: No source file over 700 lines
+        run: "! git ls-files crates e2e | xargs wc -l | awk '$2 != \"total\" && $1 > 700' | grep ."
       - name: Tests
         run: cargo clippy --locked --all-targets && cargo test --locked
       - name: Build

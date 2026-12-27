@@ -1,12 +1,9 @@
 #!/usr/bin/env bash
-# Direct connections, for real: three isolated devices, over real Tor, on one computer.
-# Usage: e2e/direct-test.sh NEW_FOLDER      Needs pasta, tcpdump, nft (nix-shell). No administrator rights.
-# Each device has its own way out to Tor and a firewall that drops every unexpected packet; a
-# second cable (20 ms, IPv6 or IPv4, see KIND) stands for the Internet, or the home network, between them.
-# KIND=nat: three homes, each behind its own router, all with the same address inside. NAT=change: the
-# laptop's router changes port numbers, so the direct connection must fail and everything stay on Tor.
-# For this one build with --features test-outside: relays would report the address of the real computer.
-#   pc and laptop allow each other; pc also allows old, but old does not allow anyone.
+# Direct connections between three isolated devices over real Tor. No administrator rights.
+# Usage: e2e/direct-test.sh NEW_FOLDER      Needs pasta, tcpdump, nft (nix-shell).
+# KIND: 6 or 4 (IPv6 or IPv4 cable between them), or nat (three homes, same inside address).
+# NAT=change: the laptop's router changes port numbers, so everything must stay on Tor.
+# KIND=nat needs a build with --features test-outside.
 for c in pasta tcpdump nft ip; do command -v $c > /dev/null || { echo "missing: $c (use nix-shell in this folder)"; exit 1; }; done
 ls "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/tor-dircommon-*/data/fallback_dirs.rs > /dev/null 2>&1 || { echo "missing: Arti's list of first relays, in CARGO_HOME"; exit 1; }
 set -u; R=$(realpath -m "$1"); HERE=$(cd "$(dirname "$0")" && pwd); STRAY=${STRAY:?path to the stray command}; OLD=${OLD:-$STRAY}
@@ -24,7 +21,7 @@ trap 'for d in $D; do touch "$R/$d/stop"; done; sleep 1; sweep' EXIT
 NAT=${NAT:-keep}; case $KIND in nat) A=203.0.113.; P=24;; 6) A=fd00:77::; P=64;; 4) A=10.77.0.; P=24;; esac
 n=1; for d in $D; do n=$((n + 1)); mkdir -p -m 700 "$R/$d/cmd"; echo "$A$n" > "$R/$d/address"; [ $KIND = nat ] && echo 192.168.1.5 > "$R/$d/inside" || echo "$A$n" > "$R/$d/inside"; done
 
-# one user namespace with three networks inside, joined by a switch
+# three networks joined by a switch
 cat > "$R/world.sh" <<'W'
 R=$1; KIND=$2; MS=$3; P=$4; shift 4
 ip link add name switch type bridge; ip link set switch up
@@ -62,7 +59,7 @@ exec tcpdump -i wire -nn -s 128 -U -w "$R/$d/wire.pcap"
 S
     setsid nsenter -U -n --preserve-credentials -t "$(cat "$R/$d/router")" bash "$R/$d/router.sh" > "$R/$d/router.log" 2>&1 < /dev/null &
   fi
-  # the way out has the same address as the second cable, so that a device finds it by itself
+  # same address as the second cable, so that a device finds it by itself
   if [ $KIND = 6 ]; then W="-4 -a 10.88.0.2 -n 24 -g 10.88.0.1"; elif [ $KIND = nat ]; then W="-4 -a 192.168.1.5 -n 24 -g 192.168.1.1"; else W="-4 -a $a -n 24 -g 10.77.0.1"; fi
   pasta --config-net --foreground -I eth9 -t none -u none -T none -U none --no-map-gw $W --netns "/proc/$pid/ns/net" --userns "/proc/$pid/ns/user" 2> "$R/$d/pasta.log" &
   for _ in $(seq 50); do nsenter -U -n --preserve-credentials -t "$pid" ip route show default | grep -q eth9 && break; sleep 0.1; done
@@ -157,7 +154,7 @@ sleep 1; B=$(stat -c %s "$R/laptop/last"); K=$(wire pc "udp"); sleep 4; [ "$(sta
 
 echo "6. traces"
 cat "$R"/*/net/tor/cache/dir_blobs/con* "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/tor-dircommon-*/data/fallback_dirs.rs > "$R/relays" 2>/dev/null
-# while the cable was out, the packets of the two that allow each other left from here: they are expected
+# expected: while the cable was out, the direct packets left from here
 for d in $D; do tcpdump -nn -r "$R/$d/net.pcap" -w "$R/$d/rest.pcap" "not ($(pair))" 2>/dev/null; done
 python3 -I "$HERE/analyze.py" "$R/relays" "10.88.0.2,192.168.1.5,$(cat "$R"/*/address | paste -sd,)" "$R"/*/rest.pcap | sed 's/^/        /'; [ "${PIPESTATUS[0]}" = 0 ] && ok "on the way out: only Tor relays" || no "non-Tor destinations"
 W=$(tcpdump -nn -r "$R/pc/wire.pcap" "(udp or tcp) and not port 7777" 2>/dev/null | grep -vcE " (${A//./\\.}2\.[0-9]+ > ${A//./\\.}3|${A//./\\.}3\.[0-9]+ > ${A//./\\.}2)\.[0-9]+: UDP"); [ "$W" = 0 ] && ok "on the second cable: only pc and laptop, UDP" || no "$W strange packets"

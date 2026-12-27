@@ -1,5 +1,4 @@
-//! `stray autostart`: a systemd service of the user, so that the network comes back by
-//! itself when the computer turns on. No administrator, no program of ours running as root.
+//! `stray autostart`: a systemd service of the user. Nothing runs as root.
 use crate::control;
 use anyhow::{Context, Result, bail};
 use std::os::unix::ffi::OsStrExt;
@@ -8,11 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Program;
 use std::time::Duration;
 
-/// Without this first line the file is not ours, and we do not touch it.
+/// Without this first line the file is not ours: hands off.
 const OURS: &str = "# Made by `stray autostart`. To remove it: stray autostart --off\n";
-/// We turned on the start before login: worth telling whoever goes back.
+/// Written when we turned on the start before login, so that `--off` can mention it.
 const LINGER: &str = "# It also allowed your programs to start before you log in\n";
-/// How long the program may take to answer, on a slow computer.
 const START_TIME: Duration = Duration::from_secs(30);
 
 fn folder() -> Result<PathBuf> {
@@ -21,8 +19,7 @@ fn folder() -> Result<PathBuf> {
         .context("cannot find your home folder")?
         .join("systemd/user"))
 }
-/// One service for each network. The usual folder gets the short name, the others carry
-/// their path, written the way systemd does.
+/// One service per network. Other folders carry their path, escaped as systemd does.
 fn unit(dir: &Path) -> String {
     let usual = crate::folder(None).and_then(|d| Ok(d.canonicalize()?));
     if usual.is_ok_and(|u| u == dir) {
@@ -39,7 +36,7 @@ fn unit(dir: &Path) -> String {
         .collect();
     format!("straylight-{path}.service")
 }
-/// An argument as systemd wants it: it has its own quotes, variables and % codes.
+/// systemd has its own quotes, variables and % codes.
 fn quoted(p: &Path) -> Result<String> {
     let s = p.to_str().filter(|s| !s.chars().any(char::is_control));
     let s = s.with_context(|| format!("systemd cannot use this path: {}", p.display()))?;
@@ -77,7 +74,7 @@ fn reach_systemd() -> Result<()> {
     }
     Ok(())
 }
-/// Do this user's programs start before the user logs in?
+/// Do this user's services start before login?
 fn before_login() -> bool {
     let Ok(me) = std::fs::metadata("/proc/self") else {
         return false;
@@ -87,12 +84,12 @@ fn before_login() -> bool {
         .output();
     ask.is_ok_and(|o| o.stdout.starts_with(b"Linger=yes"))
 }
-/// Is the service running this very program? After an update it still runs the old one.
+/// Is the service running this very program? After an update it may run the old one.
 fn up_to_date(unit: &str, program: &Path) -> bool {
     let pid = systemctl(&["show", unit, "-p", "MainPID", "--value"]);
     pid.is_ok_and(|p| std::fs::read_link(format!("/proc/{p}/exe")).is_ok_and(|e| e == program))
 }
-/// The file of our service, if there is one. An error if somebody else made it.
+/// An error if somebody else made it.
 fn ours(path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(s) if s.starts_with(OURS) => Ok(Some(s)),
@@ -104,13 +101,12 @@ fn ours(path: &Path) -> Result<Option<String>> {
         Err(e) => Err(e.into()),
     }
 }
-/// The service that starts this folder's network by itself, if it is on.
 pub fn active(dir: &Path) -> Option<String> {
     let (base, unit) = (folder().ok()?, unit(&dir.canonicalize().ok()?));
     let linked = base.join("default.target.wants").join(&unit).exists();
     (linked && matches!(ours(&base.join(&unit)), Ok(Some(_)))).then_some(unit)
 }
-/// One line for `stray list`.
+/// For `stray list`.
 pub fn line(dir: &Path) -> Option<&'static str> {
     active(dir)?;
     Some(if before_login() {
@@ -151,7 +147,7 @@ pub async fn on(dir: &Path) -> Result<()> {
 
     let mut linger = before.as_ref().is_some_and(|s| s.contains(LINGER));
     if !before_login() {
-        // our own user only; without the right to do it, we say what to run
+        // our own user only; if not allowed, we say what to run
         let _ = Program::new("loginctl")
             .args(["--no-ask-password", "enable-linger"])
             .output();
@@ -196,7 +192,7 @@ pub async fn on(dir: &Path) -> Result<()> {
 }
 
 pub fn off(dir: &Path) -> Result<()> {
-    // the network may be gone already: its service must be removable all the same
+    // the network may be gone already: its service must still be removable
     let dir = std::path::absolute(dir)?;
     let dir = dir.canonicalize().unwrap_or(dir);
     let (base, unit) = (folder()?, unit(&dir));

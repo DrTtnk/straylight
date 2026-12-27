@@ -1,18 +1,16 @@
-//! The doors that answer by name, on 127.0.0.1. How names, certificate and the small DNS
-//! are made is in `names.rs`.
+//! The doors that answer by name, on 127.0.0.1. Names, certificate and DNS are in `names.rs`.
 use super::*;
 
-/// How long a browser stays on an empty page before we say what is going on.
+/// How long a browser stays on an empty page before we explain.
 const PATIENCE: Duration = Duration::from_secs(4);
 
 impl Node {
-    /// Opens the door that answers by name, on 127.0.0.1. Without a domain only names
-    /// under `.localhost` work, over http; see [`Node::set_domain`].
+    /// Opens the door that answers by name. Without [`Node::set_domain`] only `.localhost` names
+    /// work, over http.
     pub async fn serve_names(&self) -> Result<Names> {
         let mut n = lock(&self.0.settings).names.clone();
         let web = self.0.store.load::<Authority>(WEB)?;
         n.domain = web.as_ref().map(|a| a.domain().to_owned());
-        // the old doors, if any, let go of their ports first
         let old = lock(&self.0.names).take();
         if let Some((guard, tasks)) = old {
             drop(guard);
@@ -47,9 +45,8 @@ impl Node {
         *lock(&self.0.names) = Some((stop.drop_guard(), tasks));
         Ok(n)
     }
-    /// Chooses the domain for our names, for example `home.internal`, and makes a
-    /// certificate for it. `None`: back to `.localhost` only, and the key is destroyed.
-    /// Returns the certificate browsers have to trust, and what the administrator runs.
+    /// Chooses the domain for our names, e.g. `home.internal`; `None` goes back to `.localhost`.
+    /// Returns the certificate to trust and the administrator's script.
     pub async fn set_domain(&self, domain: Option<&str>) -> Result<Option<(String, String)>> {
         let made = match domain {
             None => {
@@ -70,7 +67,7 @@ impl Node {
         let n = self.serve_names().await?;
         Ok(made.zip(names::setup_script(&n)))
     }
-    /// Whether the system sends our domain here, without port numbers.
+    /// Whether the system sends our domain here.
     pub async fn domain_works(&self) -> bool {
         let n = lock(&self.0.settings).names.clone();
         n.domain.is_some() && local::leads_here(names::HERE).await
@@ -107,7 +104,6 @@ impl Node {
             }
         }))
     }
-    /// Reads the name in a request and leads it to the right service.
     async fn let_in(&self, mut s: impl AsyncRead + AsyncWrite + Unpin, safe: bool) -> Result<()> {
         let head = timeout(names::HEAD_TIME, names::read_head(&mut s)).await;
         let head = head.map_err(|_| Error::Timeout("request"))??;
@@ -118,8 +114,7 @@ impl Node {
         let host = names::host(&head).unwrap_or_default();
         let plain = format!("{net}.localhost");
         let by_domain = n.domain.as_deref().and_then(|d| names::label(&host, d));
-        // a site on the Internet may point its own name at this computer: only our names
-        // are listened to, so it cannot use our visitors to reach the services
+        // only our names: a hostile site may point its own name at this computer
         let name = match (safe, by_domain, names::label(&host, &plain)) {
             (true, Some(l), _) | (false, None, Some(l)) => l,
             (false, Some(_), _) => {
@@ -167,7 +162,7 @@ impl Node {
             return Ok(s.write_all(&p).await?);
         };
         let (me, d, port) = (self.clone(), f.device.clone(), f.port);
-        // on its own, so that it goes on while the visitor sees the waiting page
+        // keeps going while the visitor sees the waiting page
         let stop = self.0.stop.clone();
         let mut there =
             tokio::spawn(stop.run_until_cancelled_owned(async move { me.open(&d, port).await }));

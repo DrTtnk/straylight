@@ -1,4 +1,4 @@
-//! The path between two devices. Only Tor today; in tests, a fake in-memory network.
+//! The path between two devices: Tor, or a fake in-memory network in tests.
 use crate::channel::BoxIo;
 use crate::error::{Error, Result};
 use crate::keys::{Key, Seed};
@@ -9,25 +9,24 @@ use tokio_util::sync::DropGuard;
 
 pub(crate) type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
-/// A listening address. It goes down when `stop` is dropped.
+/// Goes down when `stop` is dropped.
 pub(crate) struct Listener {
     pub incoming: mpsc::Receiver<BoxIo>,
-    /// who can discover this address; can be updated while it is up
+    /// who can discover this address
     pub allowed: watch::Sender<Vec<Key>>,
-    /// becomes true when the others can certainly find it
+    /// true when the others can certainly find it
     pub ready: watch::Receiver<bool>,
     pub stop: DropGuard,
 }
 pub(crate) trait Transport: Send + Sync {
     fn connect<'a>(&'a self, onion: &'a str, discovery: &'a Seed) -> Fut<'a, BoxIo>;
-    /// The same, sharing nothing with the other calls: if one is stuck, this one is not.
+    /// Shares nothing with other calls: if one is stuck, this one is not.
     fn connect_apart<'a>(&'a self, onion: &'a str, discovery: &'a Seed) -> Fut<'a, BoxIo> {
         self.connect(onion, discovery)
     }
     fn listen(&self, label: &str, onion: &Seed, allowed: Vec<Key>) -> Result<Listener>;
-    /// Forgets the key used for a temporary address.
     fn forget(&self, _onion: &str) {}
-    /// The IP address this device shows to the outside, if known.
+    /// Our IP address as seen from outside, if known.
     fn outside(&self) -> Fut<'_, Ipv4Addr> {
         Box::pin(async { Err(Error::Timeout("outside address not known")) })
     }
@@ -53,17 +52,16 @@ pub(crate) mod fake {
     /// A fake Internet shared by the devices of a test.
     #[derive(Clone, Default)]
     pub struct Hub(Arc<Mutex<HashMap<String, Entry>>>);
-    /// A device on the fake network; `online` simulates its connection.
     pub struct FakeNet {
         pub hub: Hub,
         pub online: watch::Sender<bool>,
-        /// each change makes the calls already made go silent, without closing them
+        /// each change silences the calls already made, without closing them
         pub hole: watch::Sender<()>,
         /// bytes per hundredth of a second on each new call; 0: no limit
         pub pace: AtomicUsize,
-        /// how many of the next calls get no answer at all
+        /// how many next calls get no answer
         pub stuck: AtomicUsize,
-        /// how many of the next calls fail because our own Tor is in trouble
+        /// how many next calls fail because of our own Tor
         pub lost: AtomicUsize,
     }
     impl FakeNet {
@@ -125,7 +123,7 @@ pub(crate) mod fake {
                 tokio::spawn(async move {
                     let (nr, nw) = tokio::io::split(near);
                     let (fr, fw) = tokio::io::split(far);
-                    // like a Tor path: when one direction ends, so does the other
+                    // like Tor: when one direction ends, so does the other
                     let both = async {
                         tokio::select! { () = copy(nr, fw, pace) => {}, () = copy(fr, nw, pace) => {} }
                     };

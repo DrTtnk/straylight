@@ -24,29 +24,21 @@ use tor_linkspec::HasRelayIds;
 use tor_rtcompat::PreferredRuntime;
 
 const PORT: u16 = 7000;
-/// How long nobody may be able to find a service before it is restarted.
+/// How long a service may be unreachable before it is restarted.
 const RESTART_UNREACHABLE: Duration = Duration::from_secs(300);
-/// The same when Arti does not know. It often says so of a service that can be reached:
-/// one introduction point out of three missing is enough. Restarting throws its work
-/// away and starts again from the same points, so there is no hurry.
+/// The same when Arti is unsure: it often is about services that work. A restart loses its work.
 const RESTART_UNSURE: Duration = Duration::from_secs(15 * 60);
-/// An invite lives ten minutes and somebody is waiting for it: as long as nobody has come
-/// in, there is little work to throw away.
+/// For an invite somebody is waiting, and there is little work to lose.
 const RESTART_INVITE_UNREACHABLE: Duration = Duration::from_secs(60);
 const RESTART_INVITE_UNSURE: Duration = Duration::from_secs(120);
-/// Every restart that did not help doubles the wait, up to this many times.
+/// Every useless restart doubles the wait, up to this many times.
 const MOST_DOUBLINGS: u32 = 4;
 
-/// Tor learns how long a path takes to build, and gives up on the slower ones. On a good
-/// line Arti ends up giving up after a third of a second: many good paths are thrown away
-/// and an invite may take minutes before anybody can find it. The Tor written in C learns
-/// the same number, but grants a whole second more to the long paths that lead to services.
-/// Arti does not (its issue 1792), so we raise the least it may learn, with the network
-/// parameter meant for that: on those paths it comes to about the same time.
+/// Milliseconds. Arti learns too short a limit for building paths and drops good ones (its issue
+/// 1792): we raise the minimum with the network parameter meant for that.
 const LEAST_PATH_TIME_MS: i32 = 1000;
 
-/// How long we ask our first relays where they see us, looking for two that agree. Right
-/// after the start only one may be ready.
+/// How long we look for two relays that agree. Right after the start only one may be ready.
 const ASK_OUTSIDE_TIME: Duration = Duration::from_secs(8);
 const ASK_OUTSIDE_EVERY: Duration = Duration::from_millis(300);
 
@@ -59,8 +51,7 @@ pub(crate) struct Tor {
 fn tor_err(e: impl std::fmt::Display) -> Error {
     Error::Tor(e.to_string())
 }
-/// Tells our own trouble with Tor from a device that is off, which Arti reports as a
-/// service that cannot be found or reached.
+/// Tells our own trouble with Tor from a device that is off.
 fn connect_err(e: arti_client::Error) -> Error {
     match e.kind() {
         ErrorKind::TorAccessFailed
@@ -74,19 +65,18 @@ fn connect_err(e: arti_client::Error) -> Error {
 impl Tor {
     pub fn start(dir: &Path) -> Result<Arc<Self>> {
         #[allow(deprecated)]
-        // Tor does not use this part for its own encryption between relays and devices
+        // not used for Tor's own encryption between relays and devices
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut b =
             TorClientConfigBuilder::from_directories(dir.join("tor/state"), dir.join("tor/cache"));
         b.address_filter().allow_onion_addrs(true);
-        // Protects the first relay of the path, the one that sees our IP address, from
-        // anyone trying to trace it back hop by hop. Arti defaults to the light form.
+        // Protects our first relay, which sees our IP address, from being traced. Arti defaults
+        // to the light form.
         b.vanguards()
             .mode(ExplicitOrAuto::Explicit(VanguardMode::Full));
         b.override_net_params()
             .insert("cbtmintimeout".into(), LEAST_PATH_TIME_MS);
-        // `Store` has already checked our folder; this only avoids rejecting
-        // the directories above it.
+        // `Store` has checked our folder; this only accepts the ones above it.
         b.storage().permissions().ignore_prefix(dir.to_path_buf());
         let config = b.build().map_err(tor_err)?;
         let client = TorClient::builder()
@@ -134,12 +124,8 @@ impl Transport for Tor {
             stop: stop.drop_guard(),
         })
     }
-    /// Relays tell whoever downloads from them which address they see: it is part of Tor's
-    /// directory protocol. We ask only the relays we enter Tor from, which see it anyway,
-    /// for a document of about one KB.
-    ///
-    /// Two different ones must agree. A single one could lie, name itself, and so learn
-    /// the address of the device that then tries to reach us.
+    /// Relays tell clients the address they see. We ask only our entry relays, which see it
+    /// anyway. Two must agree: a liar could name itself and learn the address of our peer.
     fn outside(&self) -> Fut<'_, Ipv4Addr> {
         #[cfg(feature = "test-outside")]
         if let Some(f) = std::env::var_os("STRAYLIGHT_TEST_OUTSIDE") {
@@ -227,11 +213,10 @@ impl Tor {
             Ok(Box::new(s) as BoxIo)
         })
     }
-    /// Which relay answered, and the address it sees.
     async fn ask_outside(&self) -> Result<(String, Ipv4Addr)> {
         let dir = self.client.dirmgr().map_err(tor_err)?;
         let dir = dir.timely_netdir().map_err(tor_err)?;
-        // any small document will do: the description of a relay taken at random
+        // any small document will do: a relay's description
         let r = u16::from_be_bytes(*crate::keys::random::<2>());
         let mut relays = dir.relays().skip(usize::from(r) % 4000);
         let relay = relays.next().ok_or(Error::Closed)?;
@@ -242,7 +227,7 @@ impl Tor {
             .get_or_launch_dir((&*dir).into())
             .await
             .map_err(tor_err)?;
-        // or the next question would go to the same relay, again and again
+        // or the next question would go to the same relay
         ways.retire_circ(&way.unique_id());
         let who = way.first_hop();
         let who = who.ed_identity().ok_or(Error::Closed)?.to_string();
@@ -279,20 +264,19 @@ fn config(label: &str, allowed: &[Key]) -> Result<OnionServiceConfig> {
     b.build().map_err(tor_err)
 }
 
-/// Decides when a service has to be restarted.
 #[derive(Default)]
 struct Patience {
     /// not known to work since
     unsure: Option<Instant>,
     /// known not to work since
     unreachable: Option<Instant>,
-    /// restarts in a row that did not help
+    /// useless restarts in a row
     restarts: u32,
     /// somebody is waiting in front of the screen
     hurry: bool,
 }
 impl Patience {
-    /// It works: Arti says so, or somebody has just come in. If so, there is no more hurry.
+    /// It works: no more hurry.
     fn good(&mut self) {
         *self = Self::default();
     }
@@ -304,7 +288,7 @@ impl Patience {
             return;
         }
         self.unsure.get_or_insert(now);
-        // Arti goes back to `Bootstrapping` at every new attempt: that is not good news
+        // Arti says `Bootstrapping` at every attempt: not good news
         if matches!(
             state,
             State::Broken | State::Shutdown | State::DegradedUnreachable
@@ -312,7 +296,7 @@ impl Patience {
             self.unreachable.get_or_insert(now);
         }
     }
-    /// How long it has been down, if it is time to restart it.
+    /// How long it has been down, if it is time to restart.
     fn over(&mut self, now: Instant) -> Option<Duration> {
         let longer = 2u32.pow(self.restarts.min(MOST_DOUBLINGS));
         let (unreachable, unsure) = if self.hurry {
@@ -334,7 +318,6 @@ impl Patience {
     }
 }
 
-/// Keeps the address up, restarting it if it stays unreachable.
 async fn serve(
     client: Client,
     label: String,
@@ -378,7 +361,7 @@ async fn run(
 ) -> Result<()> {
     let keys = allowed.borrow_and_update().clone();
     let pair = HsIdKeypair::from(onion.onion_keypair());
-    // The first time the key goes into Arti's keystore; later it is already there.
+    // Only the first time: later the key is in Arti's keystore.
     let (svc, requests) = match client.launch_onion_service_with_hsid(config(label, &keys)?, pair) {
         Ok(Some(x)) => (x.0, x.1.boxed()),
         _ => client
@@ -416,7 +399,7 @@ async fn run(
                     }
                 });
             }
-            // whoever listens may not care to change it later: that is no reason to stop
+            // nobody may want to change it later: not a reason to stop
             Ok(()) = allowed.changed() => {
                 let keys = allowed.borrow_and_update().clone();
                 svc.reconfigure(config(label, &keys)?, tor_config::Reconfigure::AllOrNothing).map_err(tor_err)?;
@@ -455,7 +438,6 @@ mod tests {
         };
         let mut p = new();
         assert!(!at(&mut p, Broken, 0) && !at(&mut p, Trying, 60) && at(&mut p, Trying, 61));
-        // the second time it waits twice as long
         assert!(!at(&mut p, Trying, 70) && !at(&mut p, Trying, 310) && at(&mut p, Trying, 311));
         let mut p = new();
         assert!(!at(&mut p, Trying, 0));
@@ -471,23 +453,21 @@ mod tests {
             p.see(state, now);
             p.over(now).is_some()
         };
-        // Arti is still trying: a quarter of an hour, not five minutes
+        // Arti is still trying: the longer wait
         assert!(!at(Trying, 0));
         assert!(!at(Trying, 14));
         assert!(!at(Running, 15));
         assert!(!at(Trying, 20));
         assert!(!at(Trying, 34));
         assert!(at(Trying, 36));
-        // it did not help: twice as long before the next one
         assert!(!at(Trying, 40));
         assert!(!at(Trying, 69));
         assert!(at(Trying, 71));
-        // nobody can find it: sooner, even if Arti says it is trying again
+        // for an invite: sooner
         assert!(!at(Running, 100));
         assert!(!at(Lost, 200));
         assert!(!at(Trying, 204));
         assert!(at(Trying, 206));
-        // the wait does not grow for ever
         p.restarts = 1000;
         let now = start + Duration::from_secs(300 * 60);
         p.see(Trying, now);

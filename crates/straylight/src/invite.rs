@@ -1,14 +1,8 @@
-//! Invites: a 16-byte secret from which everything needed is derived.
+//! Invites: a 16-byte secret from which everything is derived.
 //!
-//! The check number shown on both screens uses the well-known "commit, then
-//! reveal" scheme (as in ZRTP and Bluetooth pairing): someone in the middle would
-//! have a one in a million chance, without being able to try many
-//! combinations.
-//!
-//! The line may drop halfway. The new device then calls again with the same key: if the
-//! owner had already seen its number, they carry on from there; otherwise they start
-//! over, with a new number. Starting over is what someone who stole the code would do,
-//! hoping for two equal numbers: hence [`MAX_TRIES`].
+//! The check number uses "commit, then reveal", as ZRTP and Bluetooth pairing do: someone in the
+//! middle has one chance in a million. If the line drops the two carry on when the number was
+//! already seen, else they draw a new one: thieves may try that too, hence [`MAX_TRIES`].
 use crate::address::News;
 use crate::channel::{self, BoxIo, InviteChannel};
 use crate::error::{Error, Result};
@@ -24,15 +18,15 @@ use zeroize::Zeroizing;
 
 pub(crate) const VALID_FOR: Duration = Duration::from_secs(600);
 const STEP: Duration = Duration::from_secs(60);
-/// How many times each of the two sides draws a number with one code.
+/// Numbers each side draws with one code.
 pub(crate) const MAX_TRIES: usize = 3;
-/// While somebody looks at the numbers, the owner's device says this often that it is there.
+/// How often the owner's device says it is there, while people compare numbers.
 const BEAT: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 10_000 });
-/// Without hearing it for this long, the new device calls again.
+/// After this much silence the new device calls again.
 pub(crate) const SILENCE: Duration = Duration::from_millis(if cfg!(test) { 1000 } else { 35_000 });
-/// How long one of the two waits for the other to come back.
+/// How long each waits for the other to come back.
 pub(crate) const COME_BACK: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 180 });
-/// The last word may be lost: the owner stays reachable a little longer to repeat it.
+/// The last word may be lost: stay reachable a little to repeat it.
 const LINGER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 const ANSWER: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 30 });
 
@@ -65,14 +59,13 @@ impl Secret {
     }
 }
 
-/// What the new device says about itself.
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Hello {
     pub name: String,
     pub discovery: Key,
     pub sign: Key,
     pub address: Signed,
-    /// It understands [`Verdict::Wait`]. Version 0.4 does not.
+    /// Understands [`Verdict::Wait`]. Version 0.4 does not.
     #[serde(default)]
     pub patient: bool,
 }
@@ -81,8 +74,7 @@ enum Step {
     Commit(Key),
     Nonce(Key),
     Reveal(Key, Hello),
-    /// From the new device: the line dropped, do you still have me? The answer is the
-    /// same word, or [`Step::Restart`].
+    /// "Do you still have me?" The answer is the same word, or [`Step::Restart`].
     Again,
     Restart,
 }
@@ -111,15 +103,12 @@ async fn step(c: &mut InviteChannel) -> Result<Step> {
 }
 const BAD: Error = Error::Security("invalid invite");
 
-/// The numbers drawn by the new device.
 #[derive(Default)]
 pub(crate) struct Drawn {
-    /// the last one, known before the owner can see its own: if the line drops right then
-    /// we still have it
+    /// the last one: if the line drops before the owner sees it, we still have it
     pub number: Option<String>,
     pub tries: usize,
 }
-/// The new device's side.
 pub(crate) async fn guest(c: &mut InviteChannel, me: Hello, drawn: &mut Drawn) -> Result<()> {
     if drawn.tries == MAX_TRIES {
         return Err(Error::Security("the invite was interrupted too many times"));
@@ -133,7 +122,7 @@ pub(crate) async fn guest(c: &mut InviteChannel, me: Hello, drawn: &mut Drawn) -
     drawn.number = Some(check_number(c, &mine, &theirs));
     channel::send(&mut c.io, &Step::Reveal(mine, me)).await
 }
-/// The same after the line dropped: from where we were, or from the start.
+/// After a drop: from where we were, or from the start.
 pub(crate) async fn guest_again(c: &mut InviteChannel, me: Hello, drawn: &mut Drawn) -> Result<()> {
     channel::send(&mut c.io, &Step::Again).await?;
     match step(c).await? {
@@ -142,7 +131,7 @@ pub(crate) async fn guest_again(c: &mut InviteChannel, me: Hello, drawn: &mut Dr
         _ => Err(BAD),
     }
 }
-/// The owner's side. Counts in `tries` the numbers drawn.
+/// `tries` counts the numbers drawn.
 async fn owner(c: &mut InviteChannel, tries: &mut usize) -> Result<(String, Hello)> {
     let promise = match step(c).await? {
         Step::Commit(p) => p,
@@ -158,7 +147,7 @@ async fn owner(c: &mut InviteChannel, tries: &mut usize) -> Result<(String, Hell
     if *tries == MAX_TRIES {
         return Err(BAD);
     }
-    // from here on the other side can work out the number
+    // from here on the other side knows the number
     *tries += 1;
     let mine = Key(*random());
     channel::send(&mut c.io, &Step::Nonce(mine)).await?;
@@ -171,10 +160,9 @@ async fn owner(c: &mut InviteChannel, tries: &mut usize) -> Result<(String, Hell
     Ok((check_number(c, &theirs, &mine), hello))
 }
 
-/// Whoever calls the invite's address and knows the code.
+/// A caller who knows the code.
 pub(crate) type Callers = mpsc::Receiver<InviteChannel>;
-/// Keeps answering while the owner is busy with somebody: a caller may be the same device,
-/// coming back on a new line.
+/// Keeps answering while the owner is busy: it may be the same device on a new line.
 pub(crate) fn answer(mut incoming: mpsc::Receiver<BoxIo>, me: Seed, psk: Seed) -> Callers {
     let (tx, callers) = mpsc::channel(4);
     tokio::spawn(async move {
@@ -190,8 +178,7 @@ pub(crate) fn answer(mut incoming: mpsc::Receiver<BoxIo>, me: Seed, psk: Seed) -
     });
     callers
 }
-/// Waits until somebody has shown a number. The last to call wins: if the line dropped,
-/// the previous call may stay silent without ever closing.
+/// Until somebody has shown a number. The last to call wins: older calls may be silently dead.
 pub(crate) async fn meet(callers: &mut Callers) -> Result<(InviteChannel, String, Hello)> {
     let (mut tries, mut next) = (0, None);
     loop {
@@ -214,7 +201,7 @@ pub(crate) async fn meet(callers: &mut Callers) -> Result<(InviteChannel, String
         }
     }
 }
-/// The same device, on a new line. Never ends if nobody can call any more.
+/// Never ends if nobody can call any more.
 async fn back(callers: &mut Callers, peer: &Key) -> InviteChannel {
     let mut c = call_from(callers, peer).await;
     loop {
@@ -223,7 +210,6 @@ async fn back(callers: &mut Callers, peer: &Key) -> InviteChannel {
             matches!(hello, Ok(Ok(Step::Again)))
                 && channel::send(&mut c.io, &Step::Again).await.is_ok()
         };
-        // the last to call wins, as in `meet`
         let next = tokio::select! {
             true = again => None,
             n = call_from(callers, peer) => Some(n),
@@ -245,8 +231,7 @@ async fn call_from(callers: &mut Callers, peer: &Key) -> InviteChannel {
 }
 async fn deliver(c: &mut InviteChannel, v: &Verdict, patient: bool) -> Result<()> {
     channel::send(&mut c.io, v).await?;
-    // a line that seems dead may still deliver everything, late: whoever knows how to
-    // call again does so by itself, meanwhile we keep listening here
+    // keep listening: a line that seems dead may still deliver, late
     let welcome = matches!(v, Verdict::Welcome(_));
     let limit = if patient && welcome {
         COME_BACK
@@ -260,15 +245,14 @@ async fn deliver(c: &mut InviteChannel, v: &Verdict, patient: bool) -> Result<()
     }
     Ok(())
 }
-/// The new device is in, and says so. An error means the owner may not have heard.
+/// An error means the owner may not have heard.
 pub(crate) async fn confirm(c: &mut InviteChannel) -> Result<()> {
     channel::send(&mut c.io, &Joined).await?;
     let heard = timeout(ANSWER / 2, channel::receive::<_, Joined>(&mut c.io));
     heard.await.map_err(|_| Error::Timeout("invite"))?.map(drop)
 }
-/// Keeps company to the new device until the owner decides, then tells it. If the line
-/// drops, before or after, waits for it to come back. `told` hears whether it got the
-/// answer. The address goes down with `stop`.
+/// Keeps the new device waiting until the owner decides, then tells it, even across drops. `told`
+/// hears whether it got the answer.
 pub(crate) async fn attend(
     mut c: InviteChannel,
     mut callers: Callers,
@@ -279,7 +263,7 @@ pub(crate) async fn attend(
 ) {
     let peer = c.peer;
     let v = 'decided: loop {
-        // goes on from one beat to the next: coming back can take longer than that
+        // lives across beats: coming back can take longer than one
         let mut returned = std::pin::pin!(back(&mut callers, &peer));
         c = loop {
             if patient && let Err(e) = channel::send(&mut c.io, &Verdict::Wait).await {
@@ -357,7 +341,7 @@ mod tests {
     }
     #[tokio::test]
     async fn someone_in_the_middle_shows_different_numbers() {
-        // whoever steals the code opens two channels and relays the same messages
+        // a thief opens two channels and relays the messages
         let ((mut g, mut m1), (mut m2, mut o)) = (pair().await, pair().await);
         let relay = async {
             tokio::io::copy_bidirectional(&mut m1.io, &mut m2.io)
@@ -399,7 +383,6 @@ mod tests {
             g.unwrap()
         };
         let guest = async {
-            // it hangs up as soon as it has the owner's part
             let (mut g, mut n) = (call().await, Drawn::default());
             let first = Step::Commit(commitment(&Key([1; 32])));
             channel::send(&mut g.io, &first).await.unwrap();
@@ -412,8 +395,7 @@ mod tests {
         let ((_g, n), o) = tokio::join!(guest, meet(&mut callers));
         assert_eq!(n, o.unwrap().1);
     }
-    /// Whoever stole the code sees the number before revealing its own part: it could hang
-    /// up and call again until the number suits it.
+    /// A thief could hang up and call again until the number suits it.
     #[tokio::test]
     async fn numbers_cannot_be_drawn_forever() {
         let (tx, mut callers) = mpsc::channel(4);
@@ -483,16 +465,15 @@ mod tests {
         welcome(&mut g).await;
         channel::send(&mut g.io, &Joined).await.unwrap();
         assert!(told.await.unwrap());
-        // it goes away without having heard the thanks, and calls again
+        // it leaves without the thanks, and calls again
         drop(g);
         let mut g = call().await;
         guest_again(&mut g, hello(), &mut drawn).await.unwrap();
         welcome(&mut g).await;
         confirm(&mut g).await.unwrap();
-        // then the address goes down
         timeout(LINGER * 2, address.cancelled()).await.unwrap();
     }
-    /// Over a slow path, saying "do you still have me?" takes longer than a beat.
+    /// On a slow path, coming back takes longer than a beat.
     #[tokio::test]
     async fn coming_back_slowly_is_still_coming_back() {
         let (tx, mut callers) = mpsc::channel(4);
@@ -513,7 +494,7 @@ mod tests {
         let ((_say, verdict), (heard, _told)) = (oneshot::channel(), oneshot::channel());
         let stop = tokio_util::sync::CancellationToken::new().drop_guard();
         tokio::spawn(attend(o.unwrap().0, callers, true, verdict, heard, stop));
-        // one that stays silent does not hold up the next one either
+        // a silent one does not hold up the next
         let _silent = call().await;
         let mut g = call().await;
         sleep(BEAT * 3).await;
@@ -521,7 +502,7 @@ mod tests {
         timeout(ANSWER / 2, again).await.unwrap().unwrap();
         assert_eq!(drawn.tries, 1);
     }
-    /// The same from the other side: a false owner asks the new device to start over.
+    /// A false owner asks the new device to start over.
     #[tokio::test]
     async fn the_new_device_does_not_draw_forever_either() {
         let mut drawn = Drawn::default();
@@ -544,7 +525,7 @@ mod tests {
             assert_eq!(r.is_ok(), n < MAX_TRIES);
         }
     }
-    /// Version 0.4 has no word for it: it must not be sent any `Wait`.
+    /// Version 0.4 must not be sent any `Wait`.
     #[test]
     fn older_devices_are_recognised() {
         let mut old = serde_json::to_value(hello()).unwrap();

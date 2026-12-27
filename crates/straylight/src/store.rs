@@ -33,7 +33,7 @@ impl Store {
             .truncate(false)
             .mode(0o600)
             .open(dir.join("in-use"))?;
-        // not File::try_lock: the standard library does not support it on Android
+        // not File::try_lock: unsupported on Android
         match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => Ok(Self { dir, _lock: lock }),
             Err(Errno::WOULDBLOCK) => Err(Error::AlreadyRunning),
@@ -60,7 +60,7 @@ impl Store {
             _ => Ok(()),
         }
     }
-    /// Writes a new file, then swaps it in: an interruption never leaves half a file.
+    /// Writes and swaps: an interruption never leaves half a file.
     pub fn save<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
         let tmp = self
             .dir
@@ -75,7 +75,7 @@ impl Store {
             .write_all(&data)
             .and_then(|()| f.sync_all())
             .and_then(|()| fs::rename(&tmp, self.dir.join(name)))
-            // or a power cut could bring the old file back, with a removed device in it
+            // or a power cut could bring back the old file, with a removed device in it
             .and_then(|()| File::open(&self.dir)?.sync_all());
         if done.is_err() {
             let _ = fs::remove_file(&tmp);

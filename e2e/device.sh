@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs INSIDE an isolated network namespace: records the traffic and runs the commands
-# it finds in $D/cmd/NAME.sh, writing the output to NAME.out and then the status to NAME.done
+# Runs INSIDE an isolated network: records the traffic and runs $D/cmd/NAME.sh,
+# output in NAME.out, then status in NAME.done
 D=$1; IF=$(ip -o route show default | sed -n 's/.* dev \([^ ]*\).*/\1/p' | head -1)
 tcpdump -i "$IF" -nn -s 128 -U -w "$D/net.pcap" 2>"$D/tcpdump.log" &
 block() { # Tor becomes unreachable, but every attempt stays visible

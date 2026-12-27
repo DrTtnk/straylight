@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 [features]
-# for e2e/direct-test.sh only, never in a released program: the address seen from outside is
-# read from the file named in STRAYLIGHT_TEST_OUTSIDE, because the routers there are simulated
+# only for e2e/direct-test.sh, never released: the outside address comes from the file
+# named in STRAYLIGHT_TEST_OUTSIDE
 test-outside = []
 
 [dependencies]

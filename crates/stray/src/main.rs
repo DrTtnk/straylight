@@ -1,7 +1,5 @@
-//! `stray`: Straylight on the command line.
-//!
-//! `stray start` keeps the device running; the other commands talk to it
-//! through a local socket that only the user can read.
+//! `stray`: Straylight on the command line. `stray start` keeps the device running; the other
+//! commands talk to it through a socket only the user can read.
 mod autostart;
 mod browsers;
 mod control;
@@ -122,7 +120,6 @@ fn folder(chosen: Option<PathBuf>) -> Result<PathBuf> {
         .context("cannot find your home folder: use --folder")?
         .join("straylight"))
 }
-/// The one the user chose for all programs, or the usual one.
 fn user_folder(chosen: &str, usual: &str) -> Option<PathBuf> {
     let chosen = std::env::var_os(chosen).map(PathBuf::from);
     let home = || std::env::var_os("HOME").map(PathBuf::from);
@@ -139,7 +136,6 @@ fn ask(question: &str) -> Result<String> {
     }
     Ok(s.trim().to_owned())
 }
-/// Does not show what is typed.
 fn ask_password(question: &str) -> Result<String> {
     if std::io::stdin().is_terminal() {
         Ok(rpassword::prompt_password(question)?)
@@ -147,7 +143,7 @@ fn ask_password(question: &str) -> Result<String> {
         ask(question)
     }
 }
-/// A new password, typed twice. Empty: no password.
+/// Typed twice. Empty: no password.
 fn new_password() -> Result<Option<String>> {
     let p = ask_password("Owner password (press Enter for none): ")?;
     if p.is_empty() {
@@ -160,7 +156,7 @@ fn new_password() -> Result<Option<String>> {
 }
 const PASSWORD_NOTE: &str = "The password is needed to invite and remove devices. If you forget it, there is the recovery key.";
 
-/// Runs an owner command, asking for the password only if needed.
+/// Asks for the password only if needed.
 async fn as_owner(
     c: &mut control::Client,
     command: impl Fn(Option<String>) -> Command,
@@ -190,7 +186,6 @@ fn ago(t: u64) -> String {
         s => format!("{} days ago", s / 86400),
     }
 }
-/// The state, and whether the system leads our domain here.
 async fn status(dir: &Path) -> Result<(NetworkStatus, bool)> {
     let mut c = control::Client::open(dir).await?;
     let Answer::Status(s) = c.ask(&Command::Status).await? else {
@@ -204,7 +199,7 @@ async fn status(dir: &Path) -> Result<(NetworkStatus, bool)> {
         );
     Ok((*s, works))
 }
-/// The best web address that works now for this service.
+/// The best web address that works now.
 async fn web_address(dir: &Path, f: &Forward) -> Result<String> {
     let (s, works) = status(dir).await?;
     let f = s
@@ -289,7 +284,8 @@ fn qr(code: &str) {
 
 #[tokio::main]
 async fn main() {
-    // `stray list | head -1`: whoever reads us has had enough, it is not a crash
+    // `stray list
+    // head -1` closes the pipe early: not a crash
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
         if p.payload_as_str()
@@ -299,7 +295,6 @@ async fn main() {
         }
         usual(p)
     }));
-    // a plain message, without needless technical detail
     if let Err(e) = run(Cli::parse()).await {
         eprintln!("Error: {e:#}");
         std::process::exit(1);
@@ -309,7 +304,7 @@ async fn main() {
 async fn run(cli: Cli) -> Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_env("STRAYLIGHT_LOG")
         .unwrap_or_else(|_| "off,straylight=warn".into());
-    // these would write IP addresses in the logs, whatever was asked for
+    // these would write IP addresses in the logs
     let filter = ["quinn=off", "quinn_proto=off", "quinn_udp=off"]
         .into_iter()
         .fold(filter, |f, d| f.add_directive(d.parse().expect("fixed")));
@@ -320,7 +315,7 @@ async fn run(cli: Cli) -> Result<()> {
         .init();
     let dir = folder(cli.folder)?;
     let r = act(cli.action, &dir).await;
-    // `password`, `recover` and `start` want the program stopped: say how, if it is ours
+    // these want the program stopped: say how, if it is ours
     if let Err(e) = &r
         && matches!(e.downcast_ref(), Some(straylight::Error::AlreadyRunning))
         && let Some(unit) = autostart::active(&dir)
@@ -391,7 +386,6 @@ async fn act(action: Action, dir: &Path) -> Result<()> {
             );
         }
         Action::Password => {
-            // try without one first: if no password is set yet, do not ask for it
             let old = match Node::set_password(dir, None, None) {
                 Ok(()) => None,
                 Err(straylight::Error::PasswordNeeded) => Some(ask_password("Current password: ")?),

@@ -1,7 +1,5 @@
-//! `stray domain`: addresses without port numbers, and the certificate for browsers.
-//!
-//! Browsers on Linux keep their own list of authorities, one for each user: adding ours
-//! needs no administrator. It is limited to our domain (see `names.rs` in the library).
+//! `stray domain`: addresses without port numbers, and the certificate for browsers. On Linux
+//! each user has a list of authorities: adding ours needs no administrator.
 use crate::control::{self, Answer, Command};
 use anyhow::{Context, Result, bail};
 use std::io::Write;
@@ -18,7 +16,6 @@ fn write(p: &Path, text: &str, mode: u32) -> Result<()> {
     let mut f = f.write(true).create_new(true).mode(mode).open(p)?;
     Ok(f.write_all(text.as_bytes())?)
 }
-/// Where Chromium and its relatives, and every Firefox profile, keep their authorities.
 fn lists() -> Vec<(&'static str, PathBuf)> {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return vec![];
@@ -46,7 +43,7 @@ fn certutil(list: &Path, args: &[&str]) -> std::io::Result<bool> {
         .args(args);
     Ok(c.output()?.status.success())
 }
-/// Every certificate we ever added carries this name, so that it can be found again.
+/// On every certificate we add, to find it again.
 fn nickname(domain: &str) -> String {
     format!("Straylight {domain}")
 }

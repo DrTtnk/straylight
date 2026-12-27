@@ -1,18 +1,16 @@
-//! Meeting without Tor, only if both sides want it: who may, when, and what moves there.
-//! The connection itself is in `direct.rs`.
+//! Meeting without Tor, only if both sides want it. The connection itself is in `direct.rs`.
 use super::*;
 use crate::direct::{Card, Door};
 
-/// After a direct connection fails, how long before trying again: doubles each time.
+/// Wait after a failed direct connection. Doubles each time.
 const DIRECT_RETRY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 60_000 });
 const DIRECT_RETRY_MAX: Duration = Duration::from_secs(10 * 60);
-/// One that lasted this long was a good one.
+/// After lasting this long, the next attempt need not wait.
 const DIRECT_GOOD: Duration = Duration::from_secs(120);
 
 impl Node {
-    /// Allows a direct connection, without Tor, with these devices and no others. It
-    /// opens only if they allow it with us too, and each learns the other's IP address.
-    /// Not remembered: after a restart everything goes through Tor again.
+    /// Allows a direct connection, without Tor, with these devices only. It opens if they allow
+    /// it too, and each learns the other's IP address. Not remembered after a restart.
     pub fn allow_direct(&self, devices: &[String]) -> Result<()> {
         let r = self.roster();
         let mut ids = HashSet::new();
@@ -38,8 +36,7 @@ impl Node {
     pub(super) fn direct(&self, id: &DeviceId) -> Option<Arc<Link>> {
         self.live(id).filter(|l| l.direct)
     }
-    /// Moves a stream to a direct link as soon as there is one, and again after each drop.
-    /// Meanwhile it goes on over Tor.
+    /// Moves a stream to a direct link when there is one. Meanwhile it goes on over Tor.
     pub(super) async fn go_direct(
         &self,
         id: DeviceId,
@@ -66,7 +63,7 @@ impl Node {
                     if h.attach(s, theirs).await.is_err() {
                         return;
                     }
-                    // pieces entrusted to slow paths would hold up all the others
+                    // pieces on slow paths would hold up the others
                     for l in self.extra(&id) {
                         l.close();
                     }
@@ -76,7 +73,7 @@ impl Node {
             link.closed.cancelled().await;
         }
     }
-    /// Asks, over Tor, for a direct connection, unless it is too soon.
+    /// Asks over Tor for a direct connection, unless it is too soon.
     fn try_direct(&self, id: DeviceId) {
         let line = lock(&self.0.asking).entry(id).or_default().clone();
         let Ok(busy) = line.try_lock_owned() else {
@@ -111,7 +108,7 @@ impl Node {
         let Reply::Direct(theirs) = reply else {
             return Err(Error::Timeout("the other device does not allow it"));
         };
-        // they agree, so now they may know where we are
+        // they agreed: only now do they get our address
         let door = self.door().await?;
         channel::send(&mut s, &door.card()).await?;
         let io = door.call(theirs).await?;
@@ -122,10 +119,9 @@ impl Node {
     async fn door(&self) -> Result<Door> {
         Door::open(self.0.transport.outside().await.ok())
     }
-    /// Somebody asks to meet us without Tor.
     pub(super) async fn meet(&self, link: &Link, mut s: Raw) -> Result<()> {
         let id = link.peer;
-        // when both ask at the same moment, one of the two requests is enough
+        // both asked at once: one request is enough
         let line = lock(&self.0.asking).entry(id).or_default().clone();
         let ours_goes_first = self.0.me < id && line.try_lock().is_err();
         let one = lock(&self.0.meeting).entry(id).or_default().clone();
@@ -156,8 +152,6 @@ impl Node {
         self.watch_direct(l).await;
         Ok(())
     }
-    /// Remembers whether a direct connection was a good one: if so, the next attempt
-    /// need not wait.
     async fn watch_direct(&self, l: Arc<Link>) {
         tracing::info!("direct connection open");
         l.closed.cancelled().await;

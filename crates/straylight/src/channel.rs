@@ -11,10 +11,9 @@ pub(crate) trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
 pub(crate) type BoxIo = Box<dyn Io>;
 
-/// IK: the caller already knows the other side's key; the answerer recognises the
-/// caller from the first message and says nothing at all to unregistered devices.
+/// IK: the caller knows the other side's key. Unregistered callers get no answer at all.
 const LINK: &str = "Noise_IK_25519_ChaChaPoly_BLAKE2s";
-/// XXpsk3: the two do not know each other yet, but share the invite secret.
+/// XXpsk3: strangers who share the invite secret.
 const INVITE: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
 const HANDSHAKE_TIME: Duration = Duration::from_secs(30);
 const CHUNK: usize = 16 * 1024;
@@ -77,7 +76,7 @@ pub(crate) async fn dial(
     })
     .await
 }
-/// Answers only if `allowed` says so: a stranger does not get a single byte back.
+/// A stranger does not get a single byte back.
 pub(crate) async fn answer(
     mut io: BoxIo,
     network: &str,
@@ -99,7 +98,7 @@ pub(crate) async fn answer(
 pub(crate) struct InviteChannel {
     pub io: DuplexStream,
     pub peer: Key,
-    /// unique fingerprint of this channel: different if someone is in the middle
+    /// fingerprint of this channel: different if someone is in the middle
     pub hash: Vec<u8>,
 }
 pub(crate) async fn invite(
@@ -138,7 +137,7 @@ fn remote(h: &HandshakeState) -> Result<Key> {
     k.map(Key).ok_or(Error::Security("missing key"))
 }
 
-/// Encrypts and decrypts in the background. Ends when either side closes.
+/// Ends when either side closes.
 fn pump(io: BoxIo, noise: StatelessTransportState) -> DuplexStream {
     let (app, inner) = tokio::io::duplex(4 * CHUNK);
     tokio::spawn(async move {

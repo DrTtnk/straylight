@@ -1,15 +1,11 @@
 //! The direct connection: everything that does **not** go through Tor is in this file.
 //!
-//! Off unless both devices name each other (`stray start --direct NAME`). It opens only
-//! after the two have recognised each other over Tor, which is also how they exchange the
-//! addresses. Nobody opens ports on the router and nobody else takes part: both devices
-//! send at the same moment, and each firewall lets in the answer to what went out.
+//! Off unless both devices name each other (`stray start --direct NAME`). They recognise each
+//! other and exchange addresses over Tor, then both send at once, so each firewall lets in the
+//! answer. QUIC only carries bytes: identity and encryption are the same Noise channel used over
+//! Tor.
 //!
-//! QUIC (`quinn`) only carries bytes here. Who is on the other side is decided by the same
-//! Noise channel used over Tor, which runs inside it.
-//!
-//! IP addresses never reach the disk, the screen or the logs: the types that hold them
-//! cannot be printed.
+//! IP addresses never reach disk, screen or logs: the types that hold them cannot be printed.
 #![allow(clippy::disallowed_methods)]
 use crate::channel::BoxIo;
 use crate::error::{Error, Result};
@@ -26,26 +22,23 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::{sleep, timeout};
 
-/// How long the two devices try to reach each other.
 const MEET: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 12 });
-/// A silent path is given up after this long, and everything goes back to Tor.
+/// After this long in silence, back to Tor.
 const SILENT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
 const KEEP_ALIVE: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 3000 });
-/// The name inside the certificate. It is never sent in the clear.
+/// In the certificate. Never sent in the clear.
 const NAME: &str = "device";
 
-/// What a device tells the other one, over Tor: where to find it, and the certificate
-/// its door shows. Both are made anew every time.
+/// What a device tells the other over Tor: addresses and certificate, new every time.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Card {
     addresses: Vec<SocketAddr>,
-    /// what the Internet sees, when a router stands in between (see `Tor::outside`)
+    /// the address seen from outside a router (see `Tor::outside`)
     outside: Option<Ipv4Addr>,
     certificate: Vec<u8>,
 }
 
-/// Addresses worth trying. The other device is registered, but it must not be able to
-/// make us send packets to services of this computer or to a whole network.
+/// A registered device must not make us send packets to this computer or to a whole network.
 fn usable(a: &SocketAddr) -> bool {
     let ip = a.ip().to_canonical();
     let near = match ip {
@@ -55,9 +48,8 @@ fn usable(a: &SocketAddr) -> bool {
     let here = ip.is_loopback() && !cfg!(test);
     !(near || here || ip.is_unspecified() || ip.is_multicast()) && a.port() >= 1024
 }
-/// The address this computer would use to go out, for each kind of IP. Nothing is sent:
-/// `connect` on UDP only asks the system which address it would pick (for IPv6, the
-/// temporary one when there is one). The destinations are reserved for documentation.
+/// The address this computer would go out with. Nothing is sent: `connect` on UDP only asks the
+/// system. The destinations are reserved for documentation.
 fn own_addresses() -> Vec<IpAddr> {
     if cfg!(test) {
         return vec![[127, 0, 0, 1].into()];
@@ -73,11 +65,8 @@ fn own_addresses() -> Vec<IpAddr> {
         .collect()
 }
 
-/// Where to look for the other device, starting from the address it has at home.
-///
-/// Behind two different routers that address is useless: we try the one seen from outside,
-/// hoping that their router keeps the port number, as many do. With the same outside
-/// address we are probably in the same home, and the inside one is right.
+/// Same outside address: probably the same home, use the inside one. Otherwise the outside one,
+/// hoping that their router keeps the port number, as many do.
 fn from_here(theirs: SocketAddr, outside: Option<Ipv4Addr>, ours: Option<Ipv4Addr>) -> SocketAddr {
     match (theirs, outside, ours) {
         (SocketAddr::V4(_), Some(o), Some(us)) if o != us => (o, theirs.port()).into(),
@@ -85,8 +74,7 @@ fn from_here(theirs: SocketAddr, outside: Option<Ipv4Addr>, ours: Option<Ipv4Add
     }
 }
 
-/// A socket that is deaf to everyone but one address, known only later. Whoever else
-/// knocks gets no answer at all, as if nothing were there.
+/// A socket deaf to everyone but one address, known only later. Others get no answer at all.
 struct OnlyFrom {
     socket: Arc<dyn AsyncUdpSocket>,
     peer: Arc<OnceLock<SocketAddr>>,
@@ -133,20 +121,19 @@ impl AsyncUdpSocket for OnlyFrom {
 
 struct Port {
     endpoint: Endpoint,
-    /// the same socket, to send the packet that opens our own firewall
+    /// the same socket, to open our own firewall
     raw: UdpSocket,
     address: SocketAddr,
     peer: Arc<OnceLock<SocketAddr>>,
 }
-/// Ports opened for one meeting with one device, on random numbers. They close when this
-/// is dropped, or together with the connection that came out of it.
+/// Random ports for one meeting. They close with this, or with the connection made from it.
 pub(crate) struct Door {
     ports: Vec<Port>,
     outside: Option<Ipv4Addr>,
     certificate: Vec<u8>,
 }
 fn failed<E>(_: E) -> Error {
-    // without details: they could contain an address
+    // no details: they could contain an address
     Error::Timeout("no direct connection")
 }
 impl Door {
@@ -204,10 +191,10 @@ impl Door {
             certificate: self.certificate.clone(),
         }
     }
-    /// Pairs each port with their address of the same kind: one at most, whatever they say.
+    /// One address per port at most, whatever they say.
     fn meet(self, theirs: &Card) -> impl Iterator<Item = (Port, SocketAddr)> {
         let ours = self.outside;
-        // whether, never which
+        // log whether, never which
         tracing::debug!(
             ours = ours.is_some(),
             theirs = theirs.outside.is_some(),
@@ -218,7 +205,7 @@ impl Door {
             let same = |a: &&SocketAddr| a.is_ipv4() == p.address.is_ipv4();
             let to = *theirs.addresses.iter().find(same)?;
             let to = Some(from_here(to, theirs.outside, ours)).filter(usable)?;
-            // two homes often use the same numbers inside: that would be ourselves
+            // two homes may use the same inside address: that would be ourselves
             if to.ip() == p.address.ip() && !cfg!(test) {
                 return None;
             }
@@ -226,7 +213,6 @@ impl Door {
             Some((p, to))
         })
     }
-    /// Calls the other device, which is waiting.
     pub async fn call(self, theirs: Card) -> Result<BoxIo> {
         let mut roots = rustls::RootCertStore::empty();
         let certificate = CertificateDer::from(theirs.certificate.clone());
@@ -252,12 +238,11 @@ impl Door {
         }))
         .await
     }
-    /// Waits for the other device to call.
     pub async fn wait(self, theirs: Card) -> Result<BoxIo> {
         first(self.meet(&theirs).map(|(p, to)| async move {
             let knock = async {
                 loop {
-                    // one byte that means nothing: it only opens our own firewall
+                    // a meaningless byte, to open our own firewall
                     let _ = p.raw.send_to(&[0], to);
                     sleep(Duration::from_millis(250)).await;
                 }
@@ -274,7 +259,6 @@ impl Door {
         .await
     }
 }
-/// The first one that works.
 async fn first(tries: impl Iterator<Item = impl Future<Output = Result<BoxIo>>>) -> Result<BoxIo> {
     let tries: Vec<_> = tries.map(Box::pin).collect();
     if tries.is_empty() {
@@ -285,8 +269,8 @@ async fn first(tries: impl Iterator<Item = impl Future<Output = Result<BoxIo>>>)
         .map_err(failed)??;
     Ok(io)
 }
-// Deprecated only because it does not resist quantum computers. Neither does Noise, which
-// is what protects the contents: this layer is not relied upon.
+// Deprecated for not resisting quantum computers. Neither does Noise, which protects the
+// contents.
 #[allow(deprecated)]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
@@ -295,7 +279,7 @@ fn transport() -> Arc<quinn::TransportConfig> {
     let mut t = quinn::TransportConfig::default();
     t.max_idle_timeout(SILENT.try_into().ok())
         .keep_alive_interval(Some(KEEP_ALIVE))
-        // the first packet may leave before the other firewall is open: try again soon
+        // the other firewall may not be open yet: try again soon
         .initial_rtt(Duration::from_millis(100))
         .max_concurrent_bidi_streams(VarInt::from_u32(1))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
@@ -303,7 +287,7 @@ fn transport() -> Arc<quinn::TransportConfig> {
     Arc::new(t)
 }
 
-/// The way to the other device. Dropping it closes the port.
+/// Dropping it closes the port.
 struct Path {
     send: quinn::SendStream,
     receive: quinn::RecvStream,
@@ -372,13 +356,12 @@ mod tests {
             Door::open(None).unwrap(),
             Door::open(None).unwrap(),
         );
-        // the stranger even has the right card
         let (ca, cb, cb2) = (a.card(), b.card(), b.card());
         let to = cb.addresses[0];
         let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
         probe.set_nonblocking(true).unwrap();
         let waiting = tokio::spawn(b.wait(ca));
-        // a QUIC packet of an unknown version normally gets an answer from anyone
+        // anyone normally answers a QUIC packet of an unknown version
         let mut unknown = vec![0xc0, 0xba, 0xba, 0xba, 0xba, 8];
         unknown.resize(1200, 7);
         probe.send_to(&unknown, to).unwrap();
@@ -403,7 +386,6 @@ mod tests {
         assert_eq!(from_here(home, Some(a), Some(a)), home, "same home");
         let out = "203.0.113.1:5000".parse().unwrap();
         assert_eq!(from_here(home, Some(a), Some(b)), out);
-        // unless both are known we cannot tell
         assert_eq!(from_here(home, Some(a), None), home);
         assert_eq!(from_here(home, None, Some(b)), home);
         assert_eq!(from_here(six, Some(a), Some(b)), six);

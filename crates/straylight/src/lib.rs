@@ -1,12 +1,8 @@
-//! Straylight: private networks over Tor that only devices registered by the
-//! owner can enter.
+//! Straylight: private networks over Tor that only invited devices can enter.
 //!
-//! Everything goes through **Tor only**: if Tor does not work, nothing connects.
-//!
-//! The one exception has to be asked for, every time and on both devices:
-//! [`Node::allow_direct`]. It is much faster, and each of the two learns the IP
-//! address of the other. The connection is made in `direct.rs`; who may
-//! ask for it is decided in `node/meet.rs`.
+//! Everything goes through **Tor only**: if Tor does not work, nothing connects. The one
+//! exception is [`Node::allow_direct`]: off by default, asked for on both devices at every start,
+//! and each learns the other's IP address.
 //!
 //! Start with [`Node::create`] or [`Node::join`], then [`Node::start`].
 

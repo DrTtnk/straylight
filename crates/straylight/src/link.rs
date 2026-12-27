@@ -16,9 +16,8 @@ use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 pub(crate) struct Link {
     pub peer: DeviceId,
     pub dialed: bool,
-    /// only for big transfers: everything else stays on the main link
+    /// for big transfers only
     pub extra: AtomicBool,
-    /// not over Tor: see `direct.rs`
     pub direct: bool,
     pub since: Instant,
     open: mpsc::Sender<oneshot::Sender<yamux::Stream>>,
@@ -89,7 +88,7 @@ impl Link {
     pub fn is_open(&self) -> bool {
         !self.closed.is_cancelled()
     }
-    /// Closes everything at once, open streams included.
+    /// Open streams included.
     pub fn close(&self) {
         self.closed.cancel();
     }
@@ -101,12 +100,10 @@ impl Link {
         self.moved_at_ping.store(self.moved.load(Relaxed), Relaxed);
         self.pinging.store(false, Relaxed);
     }
-    /// Whether more than a ping has gone through since the last one. An idle link
-    /// is left alone: waking a phone up has a price.
+    /// Waking a phone up for an idle link has a price.
     pub fn has_worked(&self) -> bool {
         self.moved.load(Relaxed) > self.moved_at_ping.load(Relaxed) + 400
     }
-    /// For how long nothing at all has arrived.
     pub fn silent_for(&self) -> Duration {
         self.heard
             .lock()
@@ -125,7 +122,7 @@ impl Link {
     }
 }
 
-/// Notes when bytes arrive: that is how a slow link differs from a dead one.
+/// Tells a slow link from a dead one.
 struct Heard(DuplexStream, Arc<Mutex<Instant>>, Arc<AtomicU64>);
 impl AsyncRead for Heard {
     fn poll_read(
@@ -191,7 +188,7 @@ async fn drive(
                 }
             }
             match conn.poll_next_inbound(cx) {
-                // if the queue is full the stream is dropped, that is, refused
+                // a full queue refuses the stream
                 Poll::Ready(Some(Ok(s))) => {
                     drop(inbound.try_send(Stream::new(s, &closed, &active)))
                 }
@@ -204,7 +201,7 @@ async fn drive(
     closed.cancel();
 }
 
-/// One of the streams of a link. It dies with the link.
+/// Dies with the link.
 pub(crate) struct Stream {
     io: Compat<yamux::Stream>,
     closed: Pin<Box<WaitForCancellationFutureOwned>>,

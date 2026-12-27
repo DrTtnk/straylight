@@ -1,12 +1,8 @@
 //! Names instead of port numbers: `http://photos.home.localhost:7777`.
 //!
-//! One door on 127.0.0.1 for every web page of the other devices: the name in the
-//! request says which one is wanted. The names are chosen here, by whoever connects:
-//! another device cannot make one appear on this computer.
-//!
-//! Names under `.localhost` always mean "this computer", without asking any DNS. For
-//! other names, `https` and no port in the address, the system has to be told: see
-//! [`setup_script`]. Then a small DNS answers for our names only, on 127.0.0.1 too.
+//! One door on 127.0.0.1 for the web pages of all devices. Names are chosen here: another device
+//! cannot make one appear. `.localhost` works by itself; other names and `https` need
+//! [`setup_script`] and a small DNS, on 127.0.0.1 too, that answers for our names only.
 use crate::error::{Error, Result, user};
 use crate::keys::random;
 use crate::roster::{check_name, now};
@@ -23,32 +19,28 @@ use std::sync::Arc;
 use std::time::Duration;
 use zeroize::{Zeroize, Zeroizing};
 
-/// Where names under our own domain lead: still this computer and nobody else (all of
-/// 127.x.x.x is), but apart from 127.0.0.1, where another program may be using port 443.
+/// This computer, like all of 127.x.x.x, but not 127.0.0.1: port 443 may be taken there.
 pub(crate) const HERE: Ipv4Addr = Ipv4Addr::new(127, 77, 0, 1);
-/// A request that has not said what it wants by then is dropped.
+/// A request still incomplete after this long is dropped.
 pub(crate) const HEAD_TIME: Duration = Duration::from_secs(30);
 const MAX_HEAD: usize = 64 * 1024;
-/// Of every key here: the one all browsers know, said aloud because the library's own
-/// choice is another and may change.
+/// All browsers know it; the library's default may change.
 const KIND: &rcgen::SignatureAlgorithm = &rcgen::PKCS_ECDSA_P256_SHA256;
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
-/// Local ports for the names, and the domain, if one was set up.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Names {
     /// 127.0.0.1, web pages by name
     pub http: u16,
-    /// the same with a certificate; 0 without a domain
+    /// with a certificate; 0 without a domain
     pub https: u16,
-    /// answers for the domain only; 0 without a domain
+    /// 0 without a domain
     pub dns: u16,
     /// for example `home.internal`
     pub domain: Option<String>,
 }
 
-/// A domain that can be ours: whole labels, and nothing that belongs to somebody else
-/// by mistake (one label alone, or an ending that means something already).
+/// Whole labels, not one alone, no ending that already means something.
 pub(crate) fn check_domain(d: &str) -> Result<()> {
     let labels: Vec<_> = d.split('.').collect();
     let last = labels.last().copied().unwrap_or_default();
@@ -65,7 +57,7 @@ pub(crate) fn check_domain(d: &str) -> Result<()> {
 
 // ---------- who is wanted ----------
 
-/// The beginning of a request, up to the empty line.
+/// Up to the empty line.
 pub(crate) async fn read_head(s: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Vec<u8>> {
     use tokio::io::AsyncReadExt;
     let mut head = Vec::with_capacity(2048);
@@ -81,8 +73,8 @@ pub(crate) async fn read_head(s: &mut (impl tokio::io::AsyncRead + Unpin)) -> Re
         }
     }
 }
-/// The name asked for, without port. `None` if missing, repeated or not a plain name:
-/// two different programs could read such a request in two different ways.
+/// Without port. `None` if missing, repeated or odd: programs could read such a request
+/// differently.
 pub(crate) fn host(head: &[u8]) -> Option<String> {
     let end = head.windows(4).position(|w| w == b"\r\n\r\n")?;
     let text = std::str::from_utf8(&head[..end]).ok()?;
@@ -98,7 +90,7 @@ pub(crate) fn host(head: &[u8]) -> Option<String> {
     let name = name.strip_suffix('.').unwrap_or(name);
     (!name.is_empty() && name.bytes().all(plain)).then(|| name.to_ascii_lowercase())
 }
-/// The path asked for, only if it can go in a redirect as it is.
+/// The path, only if safe in a redirect as it is.
 pub(crate) fn path(head: &[u8]) -> &str {
     let line = head.split(|b| *b == b'\r').next().unwrap_or_default();
     let p = std::str::from_utf8(line)
@@ -117,19 +109,18 @@ pub(crate) fn label<'a>(host: &'a str, base: &str) -> Option<&'a str> {
     rest.strip_suffix('.')
         .filter(|l| !l.contains('.') && !l.is_empty())
 }
-/// An answer of our own. `title` and `body` are HTML already.
+/// `title` and `body` are HTML already.
 pub(crate) fn page(status: &str, title: &str, body: &str) -> Vec<u8> {
     let html = format!(
         "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><meta name=color-scheme content=\"light dark\"><title>{title}</title><style>html{{background:#fff;color:#111}}a{{color:#06c}}@media(prefers-color-scheme:dark){{html{{background:#181818;color:#eee}}a{{color:#8cf}}}}</style><body style=\"font:18px/1.6 system-ui;max-width:34em;margin:3em auto;padding:0 1em\"><h1>{title}</h1>{body}</body></html>"
     );
-    // no scripts, no pictures, not inside other pages: this one needs nothing
     format!(
         "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{html}",
         html.len()
     )
     .into_bytes()
 }
-/// Whether somebody is looking at a screen that would stay empty: a browser opening a page.
+/// Is it a browser opening a page?
 pub(crate) fn is_visit(head: &[u8]) -> bool {
     let head = String::from_utf8_lossy(head).to_ascii_lowercase();
     head.starts_with("get ")
@@ -137,7 +128,6 @@ pub(crate) fn is_visit(head: &[u8]) -> bool {
             .lines()
             .any(|l| l.starts_with("accept:") && l.contains("text/html"))
 }
-/// Asks to try again by itself.
 pub(crate) fn wait_page(device: &str) -> Vec<u8> {
     let body = format!(
         "<p>Looking for <b>{device}</b> through Tor. The first time can take a minute; this page tries again by itself."
@@ -150,7 +140,6 @@ pub(crate) fn wait_page(device: &str) -> Vec<u8> {
     debug_assert!(p.starts_with(b"HTTP/1.1 503"));
     p
 }
-/// Words from elsewhere, harmless inside a page.
 pub(crate) fn text(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -162,9 +151,8 @@ pub(crate) fn redirect(to: &str) -> Vec<u8> {
 
 // ---------- certificate ----------
 
-/// This device's own authority, made here and never sent anywhere. Browsers on this
-/// computer are asked to trust it, so it is limited to our domain: whoever stole the
-/// key could not pretend to be any other site.
+/// This device's own authority, never sent anywhere. Limited to our domain: whoever stole the key
+/// could not pretend to be another site.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Authority {
     domain: String,
@@ -192,7 +180,7 @@ fn authority(domain: &str) -> CertificateParams {
     p.key_usages = vec![KeyUsagePurpose::KeyCertSign];
     p.name_constraints = Some(NameConstraints {
         permitted_subtrees: vec![GeneralSubtree::DnsName(domain.into())],
-        // a limit on names says nothing about sites called by address: none of those
+        // sites called by address need their own limit: none allowed
         excluded_subtrees: vec![
             GeneralSubtree::IpAddress(CidrSubnet::V4([0; 4], [0; 4])),
             GeneralSubtree::IpAddress(CidrSubnet::V6([0; 16], [0; 16])),
@@ -227,7 +215,7 @@ impl Authority {
             lines.collect::<String>()
         )
     }
-    /// A certificate for all the names of the domain, made anew at every start.
+    /// For all the names of the domain, new at every start.
     pub fn acceptor(&self) -> Result<TlsAcceptor> {
         let names = vec![self.domain.clone(), format!("*.{}", self.domain)];
         Ok(TlsAcceptor::from(Arc::new(self.sign(names)?)))
@@ -256,7 +244,7 @@ impl Authority {
             .with_no_client_auth()
             .with_single_cert(chain, PrivatePkcs8KeyDer::from(ours.serialize_der()).into())
             .map_err(bad)?;
-        // not HTTP/2: browsers would send requests for several names down one connection
+        // not HTTP/2: it would mix several names in one connection
         tls.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(tls)
     }
@@ -264,12 +252,11 @@ impl Authority {
 
 // ---------- DNS ----------
 
-/// Answers a question about our domain with [`HERE`], and refuses all the others: this
-/// is not a DNS for the rest of the Internet, and never asks anybody anything.
+/// Our domain leads to [`HERE`]; everything else is refused and never forwarded.
 pub(crate) fn dns_answer(q: &[u8], domain: &str) -> Option<Vec<u8>> {
     const A: u16 = 1;
     let word = |at: usize| Some(u16::from_be_bytes([*q.get(at)?, *q.get(at + 1)?]));
-    // a question, only one, of the ordinary kind
+    // one ordinary question
     if word(2)? & 0xf800 != 0 || word(4)? != 1 {
         return None;
     }
@@ -294,7 +281,7 @@ pub(crate) fn dns_answer(q: &[u8], domain: &str) -> Option<Vec<u8>> {
     let found = ours && kind == A;
     let inside = name.to_ascii_lowercase().ends_with(&format!(".{domain}"));
     let mut a = q[..at + 4].to_vec();
-    // answer, authoritative, same "recursion desired"; 0 fine, 3 no such name, 5 refused
+    // authoritative answer; 0 fine, 3 no such name, 5 refused
     let code = if ours {
         0
     } else if inside {
@@ -306,7 +293,7 @@ pub(crate) fn dns_answer(q: &[u8], domain: &str) -> Option<Vec<u8>> {
     a[3] = code;
     a[4..12].copy_from_slice(&[0, 1, 0, u8::from(found), 0, 0, 0, 0]);
     if found {
-        // the name above, A, Internet, valid for a minute
+        // name above, A, Internet, one minute
         a.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
         a.extend(HERE.octets());
     }
@@ -315,8 +302,7 @@ pub(crate) fn dns_answer(q: &[u8], domain: &str) -> Option<Vec<u8>> {
 
 // ---------- what the system has to be told ----------
 
-/// A short script for the administrator, to be read before running it. It touches no
-/// file of the system except one service of its own, so that it lasts after a restart.
+/// For the administrator to read, then run. Adds one service, touches no other system file.
 pub(crate) fn setup_script(n: &Names) -> Option<String> {
     let domain = n.domain.as_ref()?;
     let (http, https, dns) = (n.http, n.https, n.dns);
@@ -389,12 +375,11 @@ esac
     ))
 }
 
-/// A port that is usually free, so that the address stays the same for ever.
+/// Usually free, so that the address stays the same.
 pub(crate) fn some_port() -> u16 {
     20_000 + u16::from_be_bytes(*random::<2>()) % 12_000
 }
 
-/// What a browser that trusts this certificate does.
 #[cfg(test)]
 pub(crate) fn browser(pem: &str) -> futures_rustls::TlsConnector {
     use rustls::pki_types::{CertificateDer, pem::PemObject};
@@ -504,7 +489,6 @@ mod tests {
         assert_eq!((v6[3] & 15, v6[7]), (0, 0));
         assert_eq!(ask("a.b.home.internal", 1)[3] & 15, 3);
         assert_eq!(ask("example.com", 1)[3] & 15, 5);
-        // broken packets, and answers dressed up as questions
         let whole = question("photos.home.internal", 1);
         for n in 0..whole.len() {
             assert!(dns_answer(&whole[..n], "home.internal").is_none());

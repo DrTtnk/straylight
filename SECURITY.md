@@ -11,8 +11,9 @@ Never attach keys, invite codes, recovery keys or .onion addresses.
 
 ## Where to start looking
 - Invite and check number: `crates/straylight/src/invite.rs`, and `node/join.rs` for who calls whom
-- Signed list and addresses: `roster.rs`, `address.rs`
+- Signed list and addresses: `roster.rs`, `address.rs`; how changes spread and take effect: `node/list.rs`
 - Encrypted channel: `channel.rs`
+- Who may use a service: `node/streams.rs`
 - Owner password: `keys.rs`
 - Web pages by name, certificate and small DNS: `names.rs`, and `node/web.rs`
 - Direct connections, the only code that talks outside Tor: `direct.rs`; who may use it: `node/meet.rs`

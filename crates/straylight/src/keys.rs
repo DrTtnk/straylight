@@ -1,4 +1,4 @@
-//! Keys. Only random 32-byte seeds: everything else is derived by known libraries.
+//! Keys: random 32-byte seeds, everything else derived by known libraries.
 use crate::error::{Error, Result, user};
 use chacha20poly1305::XChaCha20Poly1305;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -15,7 +15,7 @@ pub(crate) fn random<const N: usize>() -> Zeroizing<[u8; N]> {
     b
 }
 
-/// A 32-byte secret. Never printed, not even with `{:?}`.
+/// Never printed, not even with `{:?}`.
 #[derive(Clone)]
 pub(crate) struct Seed(Zeroizing<[u8; 32]>);
 
@@ -49,7 +49,6 @@ impl Seed {
     pub fn onion_keypair(&self) -> ed25519::ExpandedKeypair {
         (&ed25519::Keypair::from_bytes(&self.0)).into()
     }
-    /// The .onion address that belongs to this secret.
     pub fn onion(&self) -> String {
         use safelog::DisplayRedacted;
         let id = tor_hscrypto::pk::HsIdKey::from(*self.onion_keypair().public()).id();
@@ -67,7 +66,6 @@ impl<'de> Deserialize<'de> for Seed {
     }
 }
 
-/// A 32-byte public key.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key(pub(crate) [u8; 32]);
 /// A device's identity: its public key.
@@ -90,7 +88,7 @@ impl Serialize for Key {
 }
 impl<'de> Deserialize<'de> for Key {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        // the error must not contain the text: secrets pass through here too
+        // the text may be a secret: keep it out of the error
         let bad = || serde::de::Error::custom("invalid key");
         let s = Zeroizing::new(String::deserialize(d)?);
         let v = BASE32_NOPAD.decode(s.as_bytes()).map_err(|_| bad())?;
@@ -98,7 +96,7 @@ impl<'de> Deserialize<'de> for Key {
     }
 }
 
-/// Signed text. The exact text is signed, prefixed by the purpose of the signature.
+/// The exact text is signed, prefixed by the purpose of the signature.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Signed {
     pub body: String,
@@ -133,16 +131,13 @@ impl Signed {
     }
 }
 
-/// This device's keys, valid for one network only.
+/// Valid for one network only.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct DeviceKeys {
-    /// identity in the encrypted channel
     pub device: Seed,
-    /// Tor authorisation to discover the other devices
+    /// lets us discover the other devices through Tor
     pub discovery: Seed,
-    /// signs this device's address
     pub sign: Seed,
-    /// only on the owner's device
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<OwnerKey>,
 }
@@ -157,12 +152,12 @@ impl DeviceKeys {
     }
 }
 
-/// The owner key on disk: in the clear, or locked by a password.
+/// On disk: in the clear, or locked by a password.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum OwnerKey {
     Open(Seed),
-    /// Argon2id derives the key from the password, XChaCha20-Poly1305 seals the secret
+    /// Argon2id for the password, XChaCha20-Poly1305 for the secret.
     Locked {
         salt: String,
         nonce: String,
@@ -205,7 +200,7 @@ impl OwnerKey {
             data: BASE32_NOPAD.encode(&data),
         })
     }
-    /// Slow on purpose (about a tenth of a second): it slows down password guessing.
+    /// Slow on purpose, against password guessing.
     pub fn open(&self, password: Option<&str>) -> Result<Seed> {
         let (salt, nonce, data) = match self {
             Self::Open(s) => return Ok(s.clone()),
@@ -230,7 +225,7 @@ impl OwnerKey {
     }
 }
 
-/// A code to copy by hand: groups of 5 letters, with typo detection.
+/// Groups of 5 letters, with typo detection.
 pub(crate) fn to_code(secret: &[u8]) -> Zeroizing<String> {
     let mut v = Zeroizing::new(secret.to_vec());
     v.extend_from_slice(&Sha256::digest(secret)[..2]);
@@ -301,7 +296,6 @@ mod tests {
         assert!(matches!(k.open(None), Err(Error::PasswordNeeded)));
         assert!(k.open(Some("yellow house")).is_err());
         assert!(OwnerKey::new(&s, Some("short")).is_err());
-        // without a password it stays readable
         let json = serde_json::to_string(&OwnerKey::new(&s, None).unwrap()).unwrap();
         let k: OwnerKey = serde_json::from_str(&json).unwrap();
         assert_eq!(k.open(None).unwrap().bytes(), s.bytes());

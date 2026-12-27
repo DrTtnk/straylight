@@ -1,7 +1,5 @@
-//! The device list, signed by the owner.
-//!
-//! An older list never replaces a newer one. The recovery key is only good for
-//! naming a new owner, in a later epoch.
+//! The device list, signed by the owner. An older one never replaces a newer one. The recovery
+//! key can only name a new owner, in a later epoch.
 use crate::error::{Error, Result, user};
 use crate::keys::{DeviceId, Key, Seed, Signed};
 use data_encoding::BASE32_NOPAD;
@@ -10,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Limit suggested by Arti for authorised clients, minus some margin.
+/// Arti's suggested limit for authorised clients, minus some margin.
 pub(crate) const MAX_DEVICES: usize = 100;
 
 pub(crate) fn now() -> u64 {
@@ -25,7 +23,7 @@ pub(crate) struct Device {
     pub name: String,
     pub id: DeviceId,
     pub discovery: Key,
-    /// the device signs its own address with this key
+    /// signs the device's own address
     pub sign: Key,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,7 +58,7 @@ struct Body {
     devices: Vec<Device>,
 }
 
-/// What travels between devices and stays on disk.
+/// As sent and stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SignedRoster {
     genesis: String,
@@ -69,7 +67,7 @@ pub(crate) struct SignedRoster {
     list: Signed,
 }
 
-/// A list that has already been verified.
+/// Already verified.
 #[derive(Clone, Debug)]
 pub(crate) struct Roster {
     pub signed: SignedRoster,
@@ -80,7 +78,7 @@ pub(crate) struct Roster {
     pub version: u64,
     pub issued: u64,
     pub owner_device: DeviceId,
-    /// whoever has an address older than this version must change it
+    /// addresses older than this version must change
     pub cut: (u64, u64),
     pub devices: Vec<Device>,
     owner: Key,
@@ -105,8 +103,7 @@ pub(crate) fn check_name(name: &str) -> Result<()> {
 }
 
 impl SignedRoster {
-    /// Checks everything, starting from the birth of the network.
-    /// `network`: the expected network; `None` only while joining.
+    /// Checks everything from the birth of the network. `network`: `None` only while joining.
     pub fn verify(self, network: Option<&str>) -> Result<Roster> {
         let id = BASE32_NOPAD.encode(&Sha256::digest(
             [b"straylight/1/network\0", self.genesis.as_bytes()].concat(),
@@ -186,7 +183,6 @@ impl Roster {
         }
         .verify(None)
     }
-    /// A new version with these devices, signed by the owner.
     pub fn next(&self, devices: Vec<Device>, owner: &Seed) -> Result<Self> {
         if owner.sign_public() != self.owner {
             return user("this device is not the owner of the network");
@@ -216,7 +212,6 @@ impl Roster {
         }
         .verify(Some(&self.network))
     }
-    /// Uses the recovery key to name a new owner.
     pub fn recover(&self, recovery: &Seed, new_owner: &Seed, device: DeviceId) -> Result<Self> {
         if recovery.sign_public() != self.recovery {
             return user("this recovery key belongs to another network");

@@ -11,7 +11,6 @@ use tokio::net::{UnixListener, UnixStream};
 #[derive(Serialize, Deserialize)]
 pub enum Command {
     Status,
-    /// with the owner password, if needed
     Invite(Option<String>),
     Confirm(bool),
     Remove(String, Option<String>),
@@ -22,9 +21,7 @@ pub enum Command {
     Disconnect(String, u16),
     /// device, port, name for its web address
     Name(String, u16, String),
-    /// the domain for our names, or none
     Domain(Option<String>),
-    /// does the system lead the domain here?
     DomainWorks,
 }
 #[derive(Serialize, Deserialize)]
@@ -33,14 +30,13 @@ pub enum Answer {
     PasswordNeeded,
     Status(Box<NetworkStatus>),
     Invite(String),
-    /// whoever has the code can certainly find us
+    /// the invite can certainly be found
     InviteReady,
     Candidate {
         name: String,
         number: String,
     },
     Forward(Forward),
-    /// for browsers, for the administrator
     Domain(Option<(String, String)>),
     DomainWorks(bool),
     Error(String),
@@ -65,7 +61,7 @@ impl Client {
         self.next().await
     }
     pub async fn next(&mut self) -> Result<Answer> {
-        // after an update the program that is running may still be the old one
+        // after an update the old program may still be running
         let other = "Straylight has stopped, or it is another version: start it again";
         match read(&mut self.0).await.context(other)?.context(other)? {
             Answer::Error(e) => bail!(e),
@@ -101,7 +97,7 @@ pub async fn serve(dir: &Path, node: Node) -> Result<()> {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     loop {
         let Ok((s, _)) = listener.accept().await else {
-            // too many open files, for instance: it passes
+            // passing trouble, e.g. too many open files
             tokio::time::sleep(Duration::from_millis(100)).await;
             continue;
         };
@@ -140,7 +136,7 @@ async fn handle(node: &Node, c: Command) -> Result<Answer> {
     }
     Ok(Answer::Done)
 }
-/// The invite lives as long as the `stray invite` command: interrupt it and it is void.
+/// The invite lives as long as `stray invite`: interrupt it and it is void.
 async fn invite(
     node: &Node,
     s: &mut BufReader<UnixStream>,

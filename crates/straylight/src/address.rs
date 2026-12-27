@@ -1,8 +1,5 @@
-//! The devices' .onion addresses.
-//!
-//! Each device picks and signs its own; the others pass it along together with
-//! the device list. When someone is removed, everybody changes address: the ones
-//! the removed device knew stop working.
+//! The devices' .onion addresses. Each device signs its own. After a removal everybody changes
+//! address, so the ones the removed device knew stop working.
 use crate::error::{Error, Result};
 use crate::keys::{DeviceId, Key, Seed, Signed};
 use crate::roster::{SignedRoster, now};
@@ -10,13 +7,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const PURPOSE: &str = "address";
-/// The old address stays up until everyone has the new one, at most for this long.
+/// How long at most the old address waits for everyone to have the new one.
 const OLD_FOR: u64 = 30 * 60;
 
-/// Signed addresses, as they travel and as they are stored on disk.
+/// As sent and stored.
 pub(crate) type Signatures = BTreeMap<DeviceId, Signed>;
 
-/// What two devices exchange to stay up to date.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct News {
     pub roster: SignedRoster,
@@ -28,7 +24,7 @@ struct Body {
     seq: u64,
     onion: String,
 }
-/// An address that has already been verified.
+/// Already verified.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Address {
     pub seq: u64,
@@ -54,12 +50,12 @@ struct Old {
     onion: Seed,
     until: u64,
 }
-/// This device's own address, with its secret keys.
+/// With its secret keys.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Mine {
     onion: Seed,
     pub seq: u64,
-    /// version of the device list when it was chosen
+    /// list version when it was chosen
     since: (u64, u64),
     old: Vec<Old>,
 }
@@ -78,7 +74,7 @@ impl Mine {
     pub fn is_older_than(&self, cut: (u64, u64)) -> bool {
         self.since < cut
     }
-    /// A new address, picked at random: knowing the old one does not help to find it.
+    /// Random: the old address does not help to find it.
     pub fn renewed(&self, since: (u64, u64)) -> Self {
         let mut old = self.old.clone();
         old.push(Old {
@@ -91,14 +87,14 @@ impl Mine {
             ..Self::new(since)
         }
     }
-    /// Same address, higher number: needed when the others already have a newer one.
+    /// For when the others already have a higher number.
     pub fn after(&self, seq: u64) -> Self {
         Self {
             seq: seq.saturating_add(1),
             ..self.clone()
         }
     }
-    /// Without the old addresses nobody needs any more; `None` if nothing changes.
+    /// Drops the old addresses; `None` if nothing changes.
     pub fn tidy(&self, everyone_knows: bool) -> Option<Self> {
         let mut m = self.clone();
         m.old.retain(|o| !everyone_knows && o.until > now());
@@ -111,7 +107,6 @@ impl Mine {
         })?;
         Address::check(Signed::new(by, PURPOSE, body), &by.sign_public())
     }
-    /// Every address we must still answer on.
     pub fn listening(&self) -> impl Iterator<Item = &Seed> {
         std::iter::once(&self.onion).chain(self.old.iter().map(|o| &o.onion))
     }

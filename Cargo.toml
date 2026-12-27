@@ -19,12 +19,12 @@ disallowed_methods = "deny"
 [profile.release]
 strip = true
 
-# the owner password is slow on purpose: unoptimised, the tests would crawl
+# the owner password is slow on purpose: tests need it optimised
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
-# one line corrected by its own authors, not released yet: see vendor/README.md
+# a fix by its authors, not released yet: see vendor/README.md
 [patch.crates-io]
 tor-circmgr = { path = "vendor/tor-circmgr" }

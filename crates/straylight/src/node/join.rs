@@ -1,21 +1,18 @@
-//! Letting a new device in: what the new one does, and what the owner does.
-//! The secret and the check number are in `invite.rs`.
+//! Letting a new device in, on both sides. The secret and the check number are in `invite.rs`.
 use super::*;
 use crate::channel::InviteChannel;
 use crate::invite::{self, Hello, Joined, Secret, Verdict};
 use crate::transport::Fut;
 use tokio::sync::oneshot;
 
-/// When joining, calling again soon beats hanging: some of the relays that keep the
-/// addresses take minutes to answer, and a new call is likely to ask a different one.
+/// Some relays take minutes to answer: a new call soon is likely to ask a different one.
 const INVITE_DIAL_TIME: Duration = Duration::from_secs(45);
 const NEXT_INVITE_CALL: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 8000 });
 const INVITE_PAUSE: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 3000 });
 
 impl Node {
-    /// Joins a network with an invite. `show` is told how it is going, and above all the
-    /// check number: see [`Joining`]. If the line drops it calls again by itself.
-    /// Returns the name of the network.
+    /// Joins a network with an invite and returns its name. `show` gets the progress and the
+    /// check number ([`Joining`]). Calls again by itself if the line drops.
     pub async fn join(
         dir: &Path,
         code: &str,
@@ -60,9 +57,8 @@ impl Node {
             patient: true,
         };
         let mut limit = Instant::now() + invite::VALID_FOR;
-        // does whoever invited us answer again after an interruption? Version 0.4 does not
+        // version 0.4 does not answer again after an interruption
         let mut patient = false;
-        // who invited us, once we have started talking
         let mut owner = None;
         let (mut drawn, mut shown) = (invite::Drawn::default(), None);
         let (discovery, psk) = (secret.discovery(), secret.psk());
@@ -97,7 +93,7 @@ impl Node {
                     }
                     let v = verdict(&mut c, &mut patient).await;
                     if v.is_err() {
-                        // it was there a moment ago: if it does not come back soon, it is gone
+                        // it was there a moment ago: if not back soon, it is gone
                         limit = Instant::now() + invite::COME_BACK;
                         show(Joining::Interrupted);
                     }
@@ -134,9 +130,9 @@ impl Node {
                     r.device(id)
                         .is_some_and(|d| Address::check(s.clone(), &d.sign).is_ok())
                 });
-                // this address was born just now: no removed device can know it
+                // just born: no removed device can know this address
                 save_network(store, &keys, &r, &mine.since(r.stamp()), &book)?;
-                // we are in, whatever happens now: but the owner should know
+                // we are in anyway, but the owner should know
                 let tell = async {
                     while let Err(e) = invite::confirm(&mut c).await {
                         tracing::info!("invite, confirming again: {e}");
@@ -172,8 +168,8 @@ impl Node {
             Verdict::Wait => Err(Error::Closed),
         }
     }
-    /// Creates an invite: it works once and expires in ten minutes.
-    /// If a password is needed and missing, returns [`Error::PasswordNeeded`].
+    /// Creates an invite: it works once, for ten minutes. [`Error::PasswordNeeded`] if a password
+    /// is missing.
     pub async fn invite(&self, password: Option<&str>) -> Result<Invitation> {
         let owner = self.owner_key(password).await?;
         if self.roster().devices.len() >= MAX_DEVICES {
@@ -205,25 +201,22 @@ impl Node {
     }
 }
 
-/// What happens while joining, for whoever is waiting in front of the screen.
+/// What happens while joining, for the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Joining<'a> {
-    /// Looking for the device that made the invite: usually seconds, sometimes minutes.
+    /// Looking for the device that made the invite: from seconds to minutes.
     Looking,
-    /// Must match the one shown on the other screen. After an interruption there may be a
-    /// new one: only the last counts.
+    /// Must match the other screen. After an interruption only the last one counts.
     Number(&'a str),
-    /// The line dropped: calling again.
     Interrupted,
     /// Found again, and the number is still the same.
     Back,
-    /// We are in, but the line dropped: calling again so that the owner knows. It can be
-    /// interrupted without harm.
+    /// We are in, but the owner may not know yet. Can be interrupted without harm.
     Confirming,
 }
-/// Calls, and calls again if there is no answer; the first that gets through wins. The
-/// others are dropped before saying a word, so the owner does not take them for a try.
+/// Races a few calls; the first to get through wins. The others are dropped before saying a word,
+/// so they do not count as tries.
 async fn first_to_answer<'a>(call: impl Fn() -> Fut<'a, BoxIo>) -> Result<BoxIo> {
     use futures::stream::{FuturesUnordered, StreamExt};
     let race = async {
@@ -246,7 +239,6 @@ async fn first_to_answer<'a>(call: impl Fn() -> Fut<'a, BoxIo>) -> Result<BoxIo>
     let r = timeout(INVITE_DIAL_TIME, race).await;
     r.map_err(|_| Error::Timeout("invite"))?
 }
-/// Waits for the owner's decision.
 async fn verdict(c: &mut InviteChannel, patient: &mut bool) -> Result<Verdict> {
     // version 0.4 says nothing until the owner decides
     let mut patience = invite::VALID_FOR;
@@ -259,7 +251,6 @@ async fn verdict(c: &mut InviteChannel, patient: &mut bool) -> Result<Verdict> {
     }
 }
 
-/// An invite waiting for the new device.
 pub struct Invitation {
     node: Node,
     owner: Seed,
@@ -270,12 +261,11 @@ pub struct Invitation {
     deadline: Instant,
 }
 impl Invitation {
-    /// The code to give to the new device. It is a secret.
+    /// The code for the new device. It is a secret.
     pub fn code(&self) -> String {
         self.secret.code().to_string()
     }
-    /// Ends when Tor says that anybody with the code can find us. It often says so late:
-    /// the code can be given out and used before.
+    /// Ends when Tor says the invite can be found. Often late: the code can be used before.
     pub fn ready(&self) -> impl Future<Output = ()> + Send + use<> {
         let mut ready = self.ready.clone();
         async move {
@@ -284,8 +274,7 @@ impl Invitation {
             }
         }
     }
-    /// Waits for the new device, even if the line drops while the two are talking.
-    /// The invite is spent whatever happens.
+    /// Waits for the new device, even across drops. The invite is spent whatever happens.
     pub async fn wait(mut self) -> Result<Candidate> {
         let found = invite::meet(&mut self.callers);
         let (channel, number, h) = match tokio::time::timeout_at(self.deadline, found).await {
@@ -317,7 +306,6 @@ impl Invitation {
             say,
             told,
         };
-        // obvious problems: tell both sides right away
         let r = c.node.roster();
         let problem = if check_name(&c.device.name).is_err() {
             Some("the device name cannot be used")
@@ -336,7 +324,7 @@ impl Invitation {
     }
 }
 
-/// A device asking to come in: it needs the owner's confirmation.
+/// A device asking to come in.
 pub struct Candidate {
     node: Node,
     owner: Seed,
@@ -351,7 +339,7 @@ impl Candidate {
     pub fn name(&self) -> &str {
         &self.device.name
     }
-    /// Must match the one shown on the other screen.
+    /// Must match the other screen.
     pub fn number(&self) -> &str {
         &self.number
     }

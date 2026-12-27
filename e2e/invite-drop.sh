@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# An invite over real Tor while the newcomer's connection goes away, just after the check
-# number appears. The owner confirms while it is away.
+# An invite over real Tor: the newcomer loses its connection just after the check number.
 # Usage: e2e/invite-drop.sh NEW_FOLDER STRAY SECONDS_WITHOUT_NETWORK. Needs pasta and tcpdump (nix-shell).
 for c in pasta tcpdump; do command -v $c > /dev/null || { echo "missing: $c (use nix-shell in this folder)"; exit 1; }; done
 set -u; R=$(realpath -m "$1"); STRAY=$2; OFF=$3; HERE=$(cd "$(dirname "$0")" && pwd); mkdir -m 700 "$R" || exit 1
