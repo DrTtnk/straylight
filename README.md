@@ -81,7 +81,7 @@ Now the laptop finds it at `http://photos.home.localhost:7777`, or at `127.0.0.1
 
 To open it to some devices only: `stray expose 8080 --to laptop`.
 
-See who is there with `stray list`. Remove a device with `stray remove laptop`. Change the password, with the program stopped, with `stray password`.
+See who is there with `stray list`; other programs can read `stray list --json`. Remove a device with `stray remove laptop`. Change the password, with the program stopped, with `stray password`.
 
 ## Leave it running
 `stray start` lasts as long as its terminal. To have the network come back by itself every time the computer turns on, stop it with Ctrl-C and run this, on Linux with systemd:

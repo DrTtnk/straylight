@@ -3,6 +3,7 @@
 mod autostart;
 mod browsers;
 mod control;
+mod list;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -10,7 +11,7 @@ use control::{Answer, Command};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use straylight::{Forward, Joining, NetworkStatus, Node};
+use straylight::{Joining, Node};
 
 #[derive(Parser)]
 #[command(
@@ -63,7 +64,11 @@ enum Action {
         name: String,
     },
     /// Show the network, its devices and the path in use
-    List,
+    List {
+        /// For other programs: the same, as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a device and close its connections at once
     Remove { name: String },
     /// Make a service on this computer reachable from your other devices
@@ -175,102 +180,6 @@ fn yes(question: &str) -> Result<bool> {
         "y" | "yes"
     ))
 }
-fn ago(t: u64) -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    match now.saturating_sub(t) {
-        0..=119 => "just now".into(),
-        s @ 120..=7199 => format!("{} minutes ago", s / 60),
-        s @ 7200..=172_799 => format!("{} hours ago", s / 3600),
-        s => format!("{} days ago", s / 86400),
-    }
-}
-async fn status(dir: &Path) -> Result<(NetworkStatus, bool)> {
-    let mut c = control::Client::open(dir).await?;
-    let Answer::Status(s) = c.ask(&Command::Status).await? else {
-        bail!("unexpected answer")
-    };
-    let domain = s.names.as_ref().is_some_and(|n| n.domain.is_some());
-    let works = domain
-        && matches!(
-            c.ask(&Command::DomainWorks).await?,
-            Answer::DomainWorks(true)
-        );
-    Ok((*s, works))
-}
-/// The best web address that works now.
-async fn web_address(dir: &Path, f: &Forward) -> Result<String> {
-    let (s, works) = status(dir).await?;
-    let f = s
-        .forwards
-        .iter()
-        .find(|x| x.device == f.device && x.port == f.port);
-    let f = f.context("the connection was closed meanwhile")?;
-    let usual = format!("http://127.0.0.1:{}", f.local);
-    Ok(s.address(f, !works).unwrap_or(usual))
-}
-fn show(s: &NetworkStatus, works: bool) {
-    println!(
-        "Private network “{}” · {} · path in use: {}",
-        s.network,
-        s.mode,
-        if s.tor_ready { s.path.as_str() } else { "none" }
-    );
-    println!(
-        "{}",
-        if s.tor_ready {
-            "Connected to Tor.".into()
-        } else {
-            format!("Not connected: {}.", s.tor)
-        }
-    );
-    println!(
-        "Device list checked with the owner: {}\n",
-        ago(s.list_confirmed)
-    );
-    let w = s.devices.iter().map(|d| d.name.len()).max().unwrap_or(0);
-    for d in &s.devices {
-        let state = if d.this {
-            "this device"
-        } else if d.direct {
-            "connected, DIRECT: it knows this device's IP address"
-        } else if d.connected {
-            "connected, over Tor"
-        } else {
-            "not connected right now"
-        };
-        println!(
-            "  {:w$}  {state}{}",
-            d.name,
-            if d.owner { ", owner" } else { "" }
-        );
-    }
-    if !s.direct_with.is_empty() {
-        println!(
-            "\nDirect connection allowed with: {} (used only if they allow it too)",
-            s.direct_with.join(", ")
-        );
-    }
-    if !s.exposed.is_empty() {
-        println!("\nServices on this computer open to your devices:");
-        for e in &s.exposed {
-            match &e.only {
-                None => println!("  port {}  →  everyone", e.port),
-                Some(o) => println!("  port {}  →  only {}", e.port, o.join(", ")),
-            }
-        }
-    }
-    if !s.forwards.is_empty() {
-        println!("\nServices on your other devices, open here:");
-        for f in &s.forwards {
-            println!("  {}:{}  →  127.0.0.1:{}", f.device, f.port, f.local);
-            if let Some(a) = s.address(f, !works) {
-                println!("      web: {a}");
-            }
-        }
-    }
-}
 fn qr(code: &str) {
     if let Ok(q) = qrcode::QrCode::new(code.to_uppercase()) {
         println!(
@@ -284,8 +193,7 @@ fn qr(code: &str) {
 
 #[tokio::main]
 async fn main() {
-    // `stray list
-    // head -1` closes the pipe early: not a crash
+    // `stray list | head -1` closes the pipe early: not a crash
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
         if p.payload_as_str()
@@ -406,13 +314,7 @@ async fn act(action: Action, dir: &Path) -> Result<()> {
         Action::Autostart { off: false } => autostart::on(dir).await?,
         Action::Autostart { off: true } => autostart::off(dir)?,
         Action::Invite => invite(dir).await?,
-        Action::List => {
-            let (s, works) = status(dir).await?;
-            show(&s, works);
-            if let Some(l) = autostart::line(dir) {
-                println!("\n{l}");
-            }
-        }
+        Action::List { json } => list::list(dir, json).await?,
         Action::Domain { domain, remove } => browsers::domain(dir, domain, remove).await?,
         Action::Remove { name } => {
             let mut c = control::Client::open(dir).await?;
@@ -461,7 +363,7 @@ async fn act(action: Action, dir: &Path) -> Result<()> {
                 if let Some(n) = name {
                     control::call(dir, &Command::Name(device, port, n)).await?;
                 }
-                let web = web_address(dir, &f).await?;
+                let web = list::web_address(dir, &f).await?;
                 println!(
                     "{service} is open here: 127.0.0.1:{}\nIf it is a web page: {web}\n\n{BROWSER_WARNING}",
                     f.local

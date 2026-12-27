@@ -79,7 +79,7 @@ fn forget(domain: &str) {
 }
 
 pub async fn domain(dir: &Path, domain: Option<String>, remove: bool) -> Result<()> {
-    let (s, _) = crate::status(dir).await?;
+    let (s, _) = crate::list::status(dir).await?;
     let old = s.names.as_ref().and_then(|n| n.domain.clone());
     let script = dir.join(SCRIPT);
     if remove {
