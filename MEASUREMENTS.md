@@ -26,8 +26,11 @@ All got in. The rows "before" and "now" were measured about an hour apart, the s
 - Two networks, one in a folder with spaces, quotes, `%` and `$` in its name: each has its own service.
 - `stray autostart --off`: no process, no service file, keys still there.
 - In the user's system log: no invite code, no address of a device, no IP address.
+- **Power cut, and the Internet back only 50 s later:** the page is back 5 s after the Internet. Debian itself waited for the network before starting the program.
+- **Program started with no Internet for 46 s:** it waits, and the page is back 25 s after the cable is plugged in, without a restart.
+- After `--off` and a restart of the computer: nothing of ours is running.
 
-**Not tested:** a restart after `--off`, a computer that turns on before its Internet does, a system that refuses the start before login, other distributions.
+**Not tested:** a system that refuses the start before login, other distributions.
 
 ## Names and https, not released yet — 26 December 2026
 A clean Debian 13 in a virtual machine, two devices in it, real Tor, real browsers (Chromium 156, Firefox 153).
