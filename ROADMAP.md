@@ -4,33 +4,28 @@ The aim: private networks anyone can use, and a bigger Tor to carry them.
 
 What comes next, in order. There are no dates: a step is finished when its check passes.
 
-## 1. Publish what is here
-Video, version 0.3.0, ready-made files.
-**Done when** a stranger can download it and connect two devices with only the instructions.
+## 0.5: a stranger connects two devices without help
+Invites that survive a dropped line, start with the computer, names instead of port numbers, https, a direct connection for those who ask for it. All of this is in the `next` branch.
 
-## 2. Make it solid
-- Deal with the few Tor paths that are very slow from the start. Done for big files, which now use up to four paths; still to do for the rest.
-- Long runs: days without stopping, networks that drop, computers that restart.
-- A real Android phone, battery included. So far it has only run in an emulator.
+Still to do: what the week-long runs show, the processor on a phone, ready-made files.
+**Done when** somebody who has never seen it connects two devices with only the instructions.
 
-**Done when** it runs for a week without anyone touching it.
+## 0.6: Android
+An app that keeps the network up, and a browser that opens its pages. Battery included.
+**Done when** a phone stays in the network for a week without anyone noticing it in the battery.
 
-## 3. A group that lives on its own
-- "I'm here": whoever joins becomes known to the whole group.
+## 0.7: a group that lives on its own
+- Whoever joins becomes known to the whole group.
 - Encrypted copies on several devices, so an app carries on when one of them is switched off.
-- Join with a phrase, besides the QR and the code.
+- The first app on top of it: a group chat.
 
-**Done when** any one device can be switched off and the others carry on.
+**Done when** a few friends have used it for two weeks, and any one device can be switched off.
 
-## 4. The first app: a group chat for Android
-One person creates the group, the others join with a QR or a phrase. Messages and photos stay encrypted on the phones.
-**Done when** a few friends have used it for two weeks.
-
-## 5. A review by outsiders
+## Before 1.0: a review by outsiders
 Independent experts check the design and the code, and we fix what they find.
 **Done when** the serious problems are closed. Until then, every version is a test version.
 
-## 6. Open it to everyone
+## 1.0: open to everyone
 A stable version, and an app anyone can install.
 
 ## Maybe later
