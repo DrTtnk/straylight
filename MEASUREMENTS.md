@@ -1,6 +1,17 @@
 # Measurements
 Few samples, one home connection: take the values as **indicative**. Tor changes a lot from one hour to the next.
 
+## The time Tor allows for a path — 28 December 2026
+Arti learns how long a path takes to build and gives up on slower ones. It can learn a limit so short that it throws good paths away and builds them again and again (its issue 1792). We raise the minimum to one second. Six devices, in three pairs, on one computer and one connection, for an hour and a half; all started from the same badly learned limit, 0.23 s, and the same first relays.
+
+| | Paths built in an hour | Failed attempts to publish the address, in an hour | A small page, typical wait |
+|---|---|---|---|
+| No minimum | 878 and 637 | 478 and 192 | 0.60 and 0.58 s |
+| **One second** | 286 and 130 | 57 and 21 | 0.97 and 0.58 s |
+| Five seconds | 248 and 212 | 61 and 42 | 0.77 and 1.17 s |
+
+No request failed in any of them. Twelve invites, six with one second and six with five, all went through in 4.3 to 12.6 s, with no clear difference. Two devices for each case are few: this says that a minimum spares Tor work, not which minimum is best.
+
 ## Invites — 27 December 2026
 The real `stray invite` and `stray join`, over real Tor, on one computer. The code is typed the instant it appears. "Slow start" is a home computer whose Tor had learned to give up on paths after a third of a second; the newcomer is always new, with the list of relays already downloaded.
 
