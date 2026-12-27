@@ -16,10 +16,7 @@ const LINGER: &str = "# It also allowed your programs to start before you log in
 const START_TIME: Duration = Duration::from_secs(30);
 
 fn folder() -> Result<PathBuf> {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
+    let base = crate::user_folder("XDG_CONFIG_HOME", ".config");
     Ok(base
         .context("cannot find your home folder")?
         .join("systemd/user"))

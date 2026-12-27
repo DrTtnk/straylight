@@ -21,7 +21,7 @@ jobs:
       - name: The tag must match the version
         run: test "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="stray").version')" = "$GITHUB_REF_NAME"
       - name: Tests
-        run: cargo clippy --locked --all-targets && cargo test --locked -p straylight
+        run: cargo clippy --locked --all-targets && cargo test --locked
       - name: Build
         run: |
           export RUSTFLAGS="--remap-path-prefix=$PWD=/straylight --remap-path-prefix=$HOME/.cargo=/cargo"

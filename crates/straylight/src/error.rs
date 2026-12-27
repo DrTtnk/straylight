@@ -4,6 +4,9 @@
 pub enum Error {
     #[error("{0}")]
     User(String),
+    /// Another program holds the folder of this network.
+    #[error("Straylight is already running with this folder")]
+    AlreadyRunning,
     #[error("the owner password is needed")]
     PasswordNeeded,
     #[error("Tor: {0}")]

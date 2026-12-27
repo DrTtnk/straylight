@@ -243,6 +243,32 @@ async fn joining_does_not_wait_for_a_stuck_call() {
     g.unwrap();
     assert!(start.elapsed() < Duration::from_secs(10));
 }
+/// Two invites at once, two devices with the same name: the second one hears a clear no.
+#[tokio::test]
+async fn whoever_cannot_be_added_is_told() {
+    let hub = Hub::default();
+    let (a, _) = owner(&hub).await;
+    let (one, two) = (
+        a.node.invite(None).await.unwrap(),
+        a.node.invite(None).await.unwrap(),
+    );
+    let guest = async |code: String| {
+        let (dir, net) = (tmp(), FakeNet::new(&hub));
+        let store = open(dir.path()).await;
+        Node::join_with(&store, net, &Secret::parse(&code).unwrap(), "b", |_| {}).await
+    };
+    let (c1, c2) = (one.code(), two.code());
+    let start = Instant::now();
+    let (first, second, ()) = tokio::join!(guest(c1), guest(c2), async {
+        let (x, y) = tokio::join!(one.wait(), two.wait());
+        x.unwrap().accept().await.unwrap();
+        assert!(y.unwrap().accept().await.is_err());
+    });
+    assert_eq!(first.unwrap(), "home");
+    let e = second.unwrap_err().to_string();
+    assert!(e.contains("did not accept"), "{e}");
+    assert!(start.elapsed() < invite::COME_BACK);
+}
 /// The new device gets the yes, but its thanks are lost.
 #[tokio::test]
 async fn the_owner_hears_of_a_late_confirmation() {

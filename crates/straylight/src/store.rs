@@ -1,5 +1,5 @@
 //! Files on disk, readable only by the user.
-use crate::error::{Result, user};
+use crate::error::{Error, Result, user};
 use crate::keys::random;
 use rustix::fs::{FlockOperation, flock};
 use rustix::io::Errno;
@@ -36,7 +36,7 @@ impl Store {
         // not File::try_lock: the standard library does not support it on Android
         match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
             Ok(()) => Ok(Self { dir, _lock: lock }),
-            Err(Errno::WOULDBLOCK) => user("Straylight is already running with this folder"),
+            Err(Errno::WOULDBLOCK) => Err(Error::AlreadyRunning),
             Err(e) => Err(std::io::Error::from(e).into()),
         }
     }
@@ -74,7 +74,9 @@ impl Store {
         let done = f
             .write_all(&data)
             .and_then(|()| f.sync_all())
-            .and_then(|()| fs::rename(&tmp, self.dir.join(name)));
+            .and_then(|()| fs::rename(&tmp, self.dir.join(name)))
+            // or a power cut could bring the old file back, with a removed device in it
+            .and_then(|()| File::open(&self.dir)?.sync_all());
         if done.is_err() {
             let _ = fs::remove_file(&tmp);
         }

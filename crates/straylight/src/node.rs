@@ -1046,10 +1046,7 @@ impl Node {
                 let Ok(slot) = slots.clone().acquire_owned().await else {
                     return;
                 };
-                let Ok((tcp, _)) = l.accept().await else {
-                    sleep(Duration::from_millis(100)).await; // too many open files
-                    continue;
-                };
+                let tcp = local::visitor(&l).await;
                 let (me, tls) = (me.clone(), tls.clone());
                 tokio::spawn(inner.clone().run_until_cancelled_owned(async move {
                     let _slot = slot;
@@ -1128,7 +1125,9 @@ impl Node {
         };
         let (me, d, port) = (self.clone(), f.device.clone(), f.port);
         // on its own, so that it goes on while the visitor sees the waiting page
-        let mut there = tokio::spawn(async move { me.open(&d, port).await });
+        let stop = self.0.stop.clone();
+        let mut there =
+            tokio::spawn(stop.run_until_cancelled_owned(async move { me.open(&d, port).await }));
         let patience = if names::is_visit(&head) {
             PATIENCE
         } else {
@@ -1137,8 +1136,7 @@ impl Node {
         let Ok(there) = timeout(patience, &mut there).await else {
             return Ok(s.write_all(&names::wait_page(&f.device)).await?);
         };
-        let there = there.map_err(|_| Error::Timeout("request"))?;
-        match there {
+        match there.ok().flatten().ok_or(Error::Closed)? {
             Ok(mut there) => {
                 there.write_all(&head).await?;
                 there.flush().await?;
@@ -2129,7 +2127,8 @@ impl Node {
         let (me, f, inner) = (self.clone(), f.clone(), stop.clone());
         tokio::spawn(stop.run_until_cancelled_owned(async move {
             me.spawn_warm(&f, &inner);
-            while let Ok((mut tcp, _)) = listener.accept().await {
+            loop {
+                let mut tcp = local::visitor(&listener).await;
                 let (me, f) = (me.clone(), f.clone());
                 tokio::spawn(inner.clone().run_until_cancelled_owned(async move {
                     match me.open(&f.device, f.port).await {
@@ -2321,9 +2320,15 @@ impl Candidate {
     }
     /// If the line drops, waits up to three minutes for the device to come back.
     pub async fn accept(self) -> Result<()> {
-        self.node
-            .add(self.device.clone(), self.address.clone(), &self.owner)
-            .await?;
+        let (d, a) = (self.device.clone(), self.address.clone());
+        if let Err(e) = self.node.add(d, a, &self.owner).await {
+            // for instance, somebody with the same name came in meanwhile
+            if self.node.roster().device(&self.device.id).is_none() {
+                let why = "this device could not be added to the list";
+                self.tell(Verdict::Refused(why.into())).await;
+            }
+            return Err(e);
+        }
         let welcome = Verdict::Welcome(Box::new(self.node.news()));
         let name = self.device.name.clone();
         if self.tell(welcome).await {

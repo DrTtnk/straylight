@@ -117,13 +117,18 @@ fn folder(chosen: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(d) = chosen {
         return Ok(d);
     }
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let base = user_folder("XDG_DATA_HOME", ".local/share");
     Ok(base
         .context("cannot find your home folder: use --folder")?
         .join("straylight"))
+}
+/// The one the user chose for all programs, or the usual one.
+fn user_folder(chosen: &str, usual: &str) -> Option<PathBuf> {
+    let chosen = std::env::var_os(chosen).map(PathBuf::from);
+    let home = || std::env::var_os("HOME").map(PathBuf::from);
+    chosen
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(home()?.join(usual)))
 }
 fn ask(question: &str) -> Result<String> {
     print!("{question}");
@@ -316,15 +321,15 @@ async fn run(cli: Cli) -> Result<()> {
     let dir = folder(cli.folder)?;
     let r = act(cli.action, &dir).await;
     // `password`, `recover` and `start` want the program stopped: say how, if it is ours
-    match (&r, autostart::active(&dir)) {
-        (Err(e), Some(unit)) if matches!(e.downcast_ref(), Some(straylight::Error::User(m)) if m.contains("already running")) =>
-        {
-            bail!(
-                "{e}.\nIt starts by itself. To stop it for now: systemctl --user stop '{unit}'\nTo have it back: systemctl --user start '{unit}'"
-            )
-        }
-        _ => r,
+    if let Err(e) = &r
+        && matches!(e.downcast_ref(), Some(straylight::Error::AlreadyRunning))
+        && let Some(unit) = autostart::active(&dir)
+    {
+        bail!(
+            "{e}.\nIt starts by itself. To stop it for now: systemctl --user stop '{unit}'\nTo have it back: systemctl --user start '{unit}'"
+        );
     }
+    r
 }
 async fn act(action: Action, dir: &Path) -> Result<()> {
     match action {

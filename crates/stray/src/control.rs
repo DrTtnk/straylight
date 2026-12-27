@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use straylight::{Error, Forward, NetworkStatus, Node};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -64,7 +65,9 @@ impl Client {
         self.next().await
     }
     pub async fn next(&mut self) -> Result<Answer> {
-        match read(&mut self.0).await?.context("Straylight has stopped")? {
+        // after an update the program that is running may still be the old one
+        let other = "Straylight has stopped, or it is another version: start it again";
+        match read(&mut self.0).await.context(other)?.context(other)? {
             Answer::Error(e) => bail!(e),
             a => Ok(a),
         }
@@ -97,7 +100,11 @@ pub async fn serve(dir: &Path, node: Node) -> Result<()> {
     let listener = UnixListener::bind(&path).context("command channel")?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
     loop {
-        let (s, _) = listener.accept().await?;
+        let Ok((s, _)) = listener.accept().await else {
+            // too many open files, for instance: it passes
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
         let node = node.clone();
         tokio::spawn(async move {
             let mut s = BufReader::new(s);

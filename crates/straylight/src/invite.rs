@@ -216,15 +216,28 @@ pub(crate) async fn meet(callers: &mut Callers) -> Result<(InviteChannel, String
 }
 /// The same device, on a new line. Never ends if nobody can call any more.
 async fn back(callers: &mut Callers, peer: &Key) -> InviteChannel {
-    while let Some(mut c) = callers.recv().await {
-        if c.peer != *peer {
-            continue;
-        }
-        let hello = timeout(ANSWER, channel::receive(&mut c.io)).await;
-        if matches!(hello, Ok(Ok(Step::Again)))
-            && channel::send(&mut c.io, &Step::Again).await.is_ok()
-        {
+    let mut c = call_from(callers, peer).await;
+    loop {
+        let again = async {
+            let hello = timeout(ANSWER, channel::receive(&mut c.io)).await;
+            matches!(hello, Ok(Ok(Step::Again)))
+                && channel::send(&mut c.io, &Step::Again).await.is_ok()
+        };
+        // the last to call wins, as in `meet`
+        let next = tokio::select! {
+            true = again => None,
+            n = call_from(callers, peer) => Some(n),
+        };
+        let Some(n) = next else {
             tracing::info!("invite: the new device is back after an interruption");
+            return c;
+        };
+        c = n;
+    }
+}
+async fn call_from(callers: &mut Callers, peer: &Key) -> InviteChannel {
+    while let Some(c) = callers.recv().await {
+        if c.peer == *peer {
             return c;
         }
     }
@@ -265,18 +278,22 @@ pub(crate) async fn attend(
     stop: DropGuard,
 ) {
     let peer = c.peer;
-    let v = loop {
-        if patient && let Err(e) = channel::send(&mut c.io, &Verdict::Wait).await {
-            tracing::debug!("invite: {e}");
-        }
-        tokio::select! {
-            v = &mut verdict => match v {
-                Ok(v) => break v,
-                Err(_) => return,
-            },
-            n = back(&mut callers, &peer) => c = n,
-            () = sleep(BEAT) => {}
-        }
+    let v = 'decided: loop {
+        // goes on from one beat to the next: coming back can take longer than that
+        let mut returned = std::pin::pin!(back(&mut callers, &peer));
+        c = loop {
+            if patient && let Err(e) = channel::send(&mut c.io, &Verdict::Wait).await {
+                tracing::debug!("invite: {e}");
+            }
+            tokio::select! {
+                v = &mut verdict => match v {
+                    Ok(v) => break 'decided v,
+                    Err(_) => return,
+                },
+                n = &mut returned => break n,
+                () = sleep(BEAT) => {}
+            }
+        };
     };
     let tell = async {
         loop {
@@ -474,6 +491,35 @@ mod tests {
         confirm(&mut g).await.unwrap();
         // then the address goes down
         timeout(LINGER * 2, address.cancelled()).await.unwrap();
+    }
+    /// Over a slow path, saying "do you still have me?" takes longer than a beat.
+    #[tokio::test]
+    async fn coming_back_slowly_is_still_coming_back() {
+        let (tx, mut callers) = mpsc::channel(4);
+        let (me, them) = (Seed::generate(), Seed::generate());
+        let call = async || {
+            let (x, y) = tokio::io::duplex(4096);
+            let (g, o) = tokio::join!(
+                channel::invite(Box::new(x), &me, &[1; 32], true),
+                channel::invite(Box::new(y), &them, &[1; 32], false)
+            );
+            tx.send(o.unwrap()).await.unwrap();
+            g.unwrap()
+        };
+        let mut drawn = Drawn::default();
+        let mut g = call().await;
+        let (r, o) = tokio::join!(guest(&mut g, hello(), &mut drawn), meet(&mut callers));
+        r.unwrap();
+        let ((_say, verdict), (heard, _told)) = (oneshot::channel(), oneshot::channel());
+        let stop = tokio_util::sync::CancellationToken::new().drop_guard();
+        tokio::spawn(attend(o.unwrap().0, callers, true, verdict, heard, stop));
+        // one that stays silent does not hold up the next one either
+        let _silent = call().await;
+        let mut g = call().await;
+        sleep(BEAT * 3).await;
+        let again = guest_again(&mut g, hello(), &mut drawn);
+        timeout(ANSWER / 2, again).await.unwrap().unwrap();
+        assert_eq!(drawn.tries, 1);
     }
     /// The same from the other side: a false owner asks the new device to start over.
     #[tokio::test]
