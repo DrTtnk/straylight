@@ -191,7 +191,8 @@ fn qr(code: &str) {
     }
 }
 
-#[tokio::main]
+// each thread keeps memory of its own: one per processor is too many
+#[tokio::main(worker_threads = 4)]
 async fn main() {
     // `stray list | head -1` closes the pipe early: not a crash
     let usual = std::panic::take_hook();

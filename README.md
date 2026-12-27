@@ -1,6 +1,6 @@
 # Straylight
 
-> **This is the `0.5.0` branch: what is being tried now, not a release.** On top of 0.4.0 it has names instead of port numbers, https on a domain of your own, optional direct connections, a start by itself when the computer turns on, invites that survive a dropped line, and a faster return after a network cut. Details may change. No outside expert has reviewed it. It carries one corrected line of Arti: see [vendor](vendor/README.md).
+> **This is a beta: 0.5.0-beta.1.** On top of 0.4.0 it has names instead of port numbers, https on a domain of your own, optional direct connections, a start by itself when the computer turns on, invites that survive a dropped line, and a faster return after a network cut. Details may change. If you want the version tried for longer, take 0.4.0. It carries one corrected line of Arti: see [vendor](vendor/README.md).
 
 **Your own private network. No company in the middle.**
 
@@ -43,11 +43,17 @@ A VPN is the better choice if you need speed, video calls or fast games (Strayli
 ## Install
 Linux only for now, and you need to be comfortable with a terminal.
 
-**Ready to use:** take the file for your computer from the [releases page](https://github.com/ghost0r10n/straylight/releases), unpack it and run `./stray`. It needs nothing else, on any common Linux since about 2018. GitHub builds it from this source; `SHA256SUMS` lets you check the download. The ARM version is built the same way but has not been tried yet.
+**Ready to use:** take the file for your computer from the [releases page](https://github.com/ghost0r10n/straylight/releases): `x86_64` for most PCs, `aarch64` for ARM. Then, in the folder where it was saved:
+```
+tar -xf stray-*-linux-*.tar.gz
+sudo install stray-*-linux-*/stray /usr/local/bin/stray
+stray --version
+```
+Do this on both devices. It needs nothing else, on any common Linux since about 2018. Without administrator rights, skip the second line and write `./stray` from the unpacked folder wherever you read `stray`. GitHub builds these files from this source; `SHA256SUMS` lets you check the download. The ARM version is built the same way but has not been tried yet.
 
 **From source,** with Rust 1.92 or newer:
 ```
-git clone https://github.com/ghost0r10n/straylight
+git clone -b 0.5.0 https://github.com/ghost0r10n/straylight
 cd straylight
 cargo build --release        # the command ends up in target/release/stray
 ```
