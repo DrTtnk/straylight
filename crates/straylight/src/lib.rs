@@ -5,7 +5,8 @@
 //!
 //! The one exception has to be asked for, every time and on both devices:
 //! [`Node::allow_direct`]. It is much faster, and each of the two learns the IP
-//! address of the other. All of its code is in `direct.rs`.
+//! address of the other. The connection is made in `direct.rs`; who may
+//! ask for it is decided in `node/meet.rs`.
 //!
 //! Start with [`Node::create`] or [`Node::join`], then [`Node::start`].
 

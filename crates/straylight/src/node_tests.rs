@@ -1,5 +1,6 @@
 //! Whole networks on a fake in-memory Internet: same code, without Tor.
 use super::*;
+use crate::invite::{self, Secret};
 use crate::transport::fake::{FakeNet, Hub};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

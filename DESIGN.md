@@ -1,5 +1,5 @@
 # Design
-Status: version 0.4.0. Everything goes through Tor; the one exception, off by default, is in "Direct connections". Numbers are in [MEASUREMENTS.md](MEASUREMENTS.md).
+Status: version 0.4.0 and what is being tried on top of it. Everything goes through Tor; the one exception, off by default, is in "Direct connections". Numbers are in [MEASUREMENTS.md](MEASUREMENTS.md).
 
 ## Choices
 | Topic | Choice | Why |
@@ -123,7 +123,7 @@ Off by default. With `stray start --direct NAME` **on both devices** the two may
 Version 0.4.0 reaches the typical speed only on files of about 20 MB or more, because the extra paths take a few seconds to open, and still misses the delay targets: that is the price of the full path defence.
 
 ## Out of scope for now
-Private IPs, Android, graphical interface, sending files, networks where Tor is blocked. Linux only, command line only. `start` has to stay open: the other commands talk to it.
+Private IPs, Android, graphical interface, sending files, networks where Tor is blocked. Linux only, command line only. `start` has to keep running, in a terminal or by itself with `stray autostart`: the other commands talk to it.
 
 ## Still open
 - Some paths are very slow from the start (about 3 in 84 stay under 0.06 MB/s). Big files now get help from other paths. Everything else stays on the slow one: we only leave a path when it goes silent. Leaving slow ones too would mean more paths, and a hostile relay could use that to push us towards others: to be studied first.
@@ -136,6 +136,5 @@ Private IPs, Android, graphical interface, sending files, networks where Tor is 
 - Arti learns how long to wait for a path, and on fast connections it learns too little for the long paths we use: about a third of a second, so good paths are thrown away. It is known to its authors ([issue 1792](https://gitlab.torproject.org/tpo/core/arti/-/issues/1792)). The Tor written in C grants long paths one more second; we get about the same by raising the network parameter `cbtmintimeout` to 1 second, through Arti's own configuration. To be removed when Arti has its own remedy.
 - The invite and check number scheme: the first thing an outside review should look at.
 - In Arti, authorised clients are announced as stable, but `arti-client` still lists them among its experimental features.
-- Android: the same code builds, and in an Android 15 emulator it joined a network, used a service and offered one, over real Tor. **Not tested:** a real phone, a real app, screen off for hours, battery use.
-- Devices on different connections, not tested.
+- Android: the same code builds, and in an Android 15 emulator it joined a network, used a service and offered one, over real Tor. On a real phone we have only tried opening a page of another device (see MEASUREMENTS). **Not tested:** screen off for hours, battery use, a published app.
 - Name: trademarks and namesakes. `stray` is taken on crates.io.

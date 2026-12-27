@@ -2,6 +2,7 @@
 # An invite over real Tor while the newcomer's connection goes away, just after the check
 # number appears. The owner confirms while it is away.
 # Usage: e2e/invite-drop.sh NEW_FOLDER STRAY SECONDS_WITHOUT_NETWORK. Needs pasta and tcpdump (nix-shell).
+for c in pasta tcpdump; do command -v $c > /dev/null || { echo "missing: $c (use nix-shell in this folder)"; exit 1; }; done
 set -u; R=$(realpath -m "$1"); STRAY=$2; OFF=$3; HERE=$(cd "$(dirname "$0")" && pwd); mkdir -m 700 "$R" || exit 1
 send() { echo "$2" > "$R/$1/cmd/.$3"; mv "$R/$1/cmd/.$3" "$R/$1/cmd/$3.sh"; }
 await() { for _ in $(seq $(($3 * 10))); do grep -qs -- "$2" "$1" && return 0; sleep 0.1; done; echo "TIMEOUT: $2"; exit 1; }

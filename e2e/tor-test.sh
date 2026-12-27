@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The real thing, over Tor: three isolated devices on one computer. Usage: e2e/tor-test.sh NEW_FOLDER
 # Needs pasta and tcpdump (nix-shell). No administrator rights.
+for c in pasta tcpdump; do command -v $c > /dev/null || { echo "missing: $c (use nix-shell in this folder)"; exit 1; }; done
+ls "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/tor-dircommon-*/data/fallback_dirs.rs > /dev/null 2>&1 || { echo "missing: Arti's list of first relays, in CARGO_HOME"; exit 1; }
 set -u; R=$(realpath -m "$1"); HERE=$(cd "$(dirname "$0")" && pwd); STRAY=${STRAY:?path to the stray command};
 mkdir -m 700 "$R" || exit 1
 s() { local d=$1; shift; "$STRAY" --folder "$R/$d/net" "$@"; }

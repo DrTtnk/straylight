@@ -10,11 +10,11 @@ If the button is missing, open a public issue that only asks for a contact, with
 Never attach keys, invite codes, recovery keys or .onion addresses.
 
 ## Where to start looking
-- Invite and check number: `crates/straylight/src/invite.rs`
+- Invite and check number: `crates/straylight/src/invite.rs`, and `node/join.rs` for who calls whom
 - Signed list and addresses: `roster.rs`, `address.rs`
 - Encrypted channel: `channel.rs`
 - Owner password: `keys.rs`
-- Web pages by name, certificate and small DNS: `names.rs`, and `doorman` and `let_in` in `node.rs`
-- Direct connections, the only code that talks outside Tor: `direct.rs`, and `ask_direct` and `meet` in `node.rs`
+- Web pages by name, certificate and small DNS: `names.rs`, and `node/web.rs`
+- Direct connections, the only code that talks outside Tor: `direct.rs`; who may use it: `node/meet.rs`
 
 Choices and known limits are in [DESIGN.md](DESIGN.md).

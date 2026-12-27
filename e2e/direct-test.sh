@@ -7,6 +7,8 @@
 # laptop's router changes port numbers, so the direct connection must fail and everything stay on Tor.
 # For this one build with --features test-outside: relays would report the address of the real computer.
 #   pc and laptop allow each other; pc also allows old, but old does not allow anyone.
+for c in pasta tcpdump nft ip; do command -v $c > /dev/null || { echo "missing: $c (use nix-shell in this folder)"; exit 1; }; done
+ls "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/tor-dircommon-*/data/fallback_dirs.rs > /dev/null 2>&1 || { echo "missing: Arti's list of first relays, in CARGO_HOME"; exit 1; }
 set -u; R=$(realpath -m "$1"); HERE=$(cd "$(dirname "$0")" && pwd); STRAY=${STRAY:?path to the stray command}; OLD=${OLD:-$STRAY}
 KIND=${KIND:-6}; MS=${MS:-10}; mkdir -m 700 "$R" || exit 1; D="pc laptop old"
 bin() { [ "$1" = old ] && echo "$OLD" || echo "$STRAY"; }

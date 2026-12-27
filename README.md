@@ -1,6 +1,6 @@
 # Straylight
 
-> **This is the `next` branch: what is being tried now, not a release.** On top of 0.4.0 it has names instead of port numbers, https on a domain of your own, optional direct connections, and a faster return after a network cut. Details may change. No outside expert has reviewed it. It carries one corrected line of Arti: see [vendor](vendor/README.md).
+> **This is the `next` branch: what is being tried now, not a release.** On top of 0.4.0 it has names instead of port numbers, https on a domain of your own, optional direct connections, a start by itself when the computer turns on, invites that survive a dropped line, and a faster return after a network cut. Details may change. No outside expert has reviewed it. It carries one corrected line of Arti: see [vendor](vendor/README.md).
 
 **Your own private network. No company in the middle.**
 
