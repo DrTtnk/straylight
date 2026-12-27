@@ -83,6 +83,13 @@ To open it to some devices only: `stray expose 8080 --to laptop`.
 
 See who is there with `stray list`. Remove a device with `stray remove laptop`. Change the password, with the program stopped, with `stray password`.
 
+## Leave it running
+`stray start` lasts as long as its terminal. To have the network come back by itself every time the computer turns on, stop it with Ctrl-C and run this, on Linux with systemd:
+```
+stray autostart                # to go back: stray autostart --off
+```
+No administrator needed on most systems; if yours wants one, the command tells you what to run. Run it again after updating or moving the program. It always starts over Tor only: a [direct connection](#faster-without-tor-only-if-you-ask) must be asked for each time.
+
 ## Your own names, with https
 On Linux with systemd-resolved, addresses can lose the port number and gain the padlock:
 ```

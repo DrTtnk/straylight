@@ -2,6 +2,7 @@
 //!
 //! `stray start` keeps the device running; the other commands talk to it
 //! through a local socket that only the user can read.
+mod autostart;
 mod browsers;
 mod control;
 
@@ -46,6 +47,12 @@ enum Action {
         /// of the two learns the other's IP address. They must allow it too. Not remembered
         #[arg(long, value_name = "NAMES", value_delimiter = ',')]
         direct: Vec<String>,
+    },
+    /// Start by itself when the computer turns on, and stay up without a terminal
+    Autostart {
+        /// Stop, and no longer start by itself
+        #[arg(long)]
+        off: bool,
     },
     /// Invite a device: shows a code that works once, for 10 minutes
     Invite,
@@ -307,7 +314,20 @@ async fn run(cli: Cli) -> Result<()> {
         .with_writer(std::io::stderr)
         .init();
     let dir = folder(cli.folder)?;
-    match cli.action {
+    let r = act(cli.action, &dir).await;
+    // `password`, `recover` and `start` want the program stopped: say how, if it is ours
+    match (&r, autostart::active(&dir)) {
+        (Err(e), Some(unit)) if matches!(e.downcast_ref(), Some(straylight::Error::User(m)) if m.contains("already running")) =>
+        {
+            bail!(
+                "{e}.\nIt starts by itself. To stop it for now: systemctl --user stop '{unit}'\nTo have it back: systemctl --user start '{unit}'"
+            )
+        }
+        _ => r,
+    }
+}
+async fn act(action: Action, dir: &Path) -> Result<()> {
+    match action {
         Action::Create { network, name } => {
             let password = if std::io::stdin().is_terminal() {
                 println!("{PASSWORD_NOTE}");
@@ -315,7 +335,7 @@ async fn run(cli: Cli) -> Result<()> {
             } else {
                 None
             };
-            let recovery = Node::create(&dir, &network, &name, password.as_deref())?;
+            let recovery = Node::create(dir, &network, &name, password.as_deref())?;
             println!("Private network “{network}” created. This device is “{name}”, the owner.\n");
             println!("RECOVERY KEY (you will only see it now):\n\n  {recovery}\n");
             println!(
@@ -323,14 +343,14 @@ async fn run(cli: Cli) -> Result<()> {
             );
             println!("Now run `stray start` and, from another terminal, `stray invite`.");
         }
-        Action::Start { paths, direct } => start(&dir, paths, &direct).await?,
+        Action::Start { paths, direct } => start(dir, paths, &direct).await?,
         Action::Join { code, name } => {
             let code = match code {
                 Some(c) => c,
                 None => ask("Invite code: ")?,
             };
             let mut before = false;
-            let joined = Node::join(&dir, &code, &name, |s| match s {
+            let joined = Node::join(dir, &code, &name, |s| match s {
                 Joining::Looking => println!(
                     "Looking for the other device through Tor. Usually it takes seconds, sometimes a few minutes…"
                 ),
@@ -360,21 +380,21 @@ async fn run(cli: Cli) -> Result<()> {
         Action::Recover => {
             let code = ask("Recovery key: ")?;
             let password = new_password()?;
-            Node::recover(&dir, &code, password.as_deref())?;
+            Node::recover(dir, &code, password.as_deref())?;
             println!(
                 "This device is the new owner. Run `stray start`, then remove the lost one\nwith `stray remove NAME`."
             );
         }
         Action::Password => {
             // try without one first: if no password is set yet, do not ask for it
-            let old = match Node::set_password(&dir, None, None) {
+            let old = match Node::set_password(dir, None, None) {
                 Ok(()) => None,
                 Err(straylight::Error::PasswordNeeded) => Some(ask_password("Current password: ")?),
                 Err(e) => return Err(e.into()),
             };
             println!("{PASSWORD_NOTE}");
             let new = new_password()?;
-            Node::set_password(&dir, old.as_deref(), new.as_deref())?;
+            Node::set_password(dir, old.as_deref(), new.as_deref())?;
             println!(
                 "{}",
                 if new.is_some() {
@@ -384,14 +404,19 @@ async fn run(cli: Cli) -> Result<()> {
                 }
             );
         }
-        Action::Invite => invite(&dir).await?,
+        Action::Autostart { off: false } => autostart::on(dir).await?,
+        Action::Autostart { off: true } => autostart::off(dir)?,
+        Action::Invite => invite(dir).await?,
         Action::List => {
-            let (s, works) = status(&dir).await?;
+            let (s, works) = status(dir).await?;
             show(&s, works);
+            if let Some(l) = autostart::line(dir) {
+                println!("\n{l}");
+            }
         }
-        Action::Domain { domain, remove } => browsers::domain(&dir, domain, remove).await?,
+        Action::Domain { domain, remove } => browsers::domain(dir, domain, remove).await?,
         Action::Remove { name } => {
-            let mut c = control::Client::open(&dir).await?;
+            let mut c = control::Client::open(dir).await?;
             as_owner(&mut c, |p| Command::Remove(name.clone(), p)).await?;
             println!(
                 "“{name}” has been removed and its connections are closed.\nThe others change address on their own: the ones “{name}” knew are now useless.\nDevices that are off will learn this when they come back. What “{name}” already copied stays with it."
@@ -402,7 +427,7 @@ async fn run(cli: Cli) -> Result<()> {
             only,
             close: false,
         } => {
-            control::call(&dir, &Command::Expose(port, only.clone())).await?;
+            control::call(dir, &Command::Expose(port, only.clone())).await?;
             let who = if only.is_empty() {
                 "from all your devices, and only from them".into()
             } else {
@@ -415,7 +440,7 @@ async fn run(cli: Cli) -> Result<()> {
         Action::Expose {
             port, close: true, ..
         } => {
-            control::call(&dir, &Command::Unexpose(port)).await?;
+            control::call(dir, &Command::Unexpose(port)).await?;
             println!("Port {port} can no longer be reached.");
         }
         Action::Connect {
@@ -429,15 +454,15 @@ async fn run(cli: Cli) -> Result<()> {
                 .and_then(|(d, p)| Some((d.to_owned(), p.parse::<u16>().ok()?)))
                 .context("write the service as NAME:PORT, for example home-pc:8080")?;
             if close {
-                control::call(&dir, &Command::Disconnect(device, port)).await?;
+                control::call(dir, &Command::Disconnect(device, port)).await?;
                 println!("Connection to {service} closed.");
             } else if let Answer::Forward(f) =
-                control::call(&dir, &Command::Connect(device.clone(), port, local)).await?
+                control::call(dir, &Command::Connect(device.clone(), port, local)).await?
             {
                 if let Some(n) = name {
-                    control::call(&dir, &Command::Name(device, port, n)).await?;
+                    control::call(dir, &Command::Name(device, port, n)).await?;
                 }
-                let web = web_address(&dir, &f).await?;
+                let web = web_address(dir, &f).await?;
                 println!(
                     "{service} is open here: 127.0.0.1:{}\nIf it is a web page: {web}\n\n{BROWSER_WARNING}",
                     f.local

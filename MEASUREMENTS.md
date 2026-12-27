@@ -17,6 +17,18 @@ All got in. The rows "before" and "now" were measured about an hour apart, the s
 
 **Not solved for certain:** we once saw an invite take more than 4 minutes. It never happened again, with either version, so we cannot say that it is gone.
 
+## Starting by itself — 27 December 2026
+`stray autostart` on Debian 13 (systemd 257) in a virtual machine, with a second device outside it opening a page of the first over real Tor. One run each.
+
+- **Restart of the computer, nobody logging in:** the page is back 7 s after it stopped answering.
+- **Program killed:** the page is back after 10 s.
+- After an update, running the command again replaces the old program; if nothing changed, it does not interrupt it.
+- Two networks, one in a folder with spaces, quotes, `%` and `$` in its name: each has its own service.
+- `stray autostart --off`: no process, no service file, keys still there.
+- In the user's system log: no invite code, no address of a device, no IP address.
+
+**Not tested:** a restart after `--off`, a computer that turns on before its Internet does, a system that refuses the start before login, other distributions.
+
 ## Names and https, not released yet — 26 December 2026
 A clean Debian 13 in a virtual machine, two devices in it, real Tor, real browsers (Chromium 156, Firefox 153).
 
