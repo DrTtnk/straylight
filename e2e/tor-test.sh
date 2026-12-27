@@ -27,7 +27,7 @@ invite() { local d=$1 T; T=$(t); mkfifo "$R/$d/answer"
   await "$R/$d/invite.txt" "Invite code" 20; local C; C=$(sed -n 's/.*Invite code: //p' "$R/$d/invite.txt")
   send "$d" join "echo '$C' | '$STRAY' --folder '$R/$d/net' join --name $d"
   await "$R/$d/cmd/join.out" "Check number" 240; await "$R/$d/invite.txt" "Check number" 20
-  local A B; A=$(sed -n 's/.*Check number: //p' "$R/$d/cmd/join.out"); B=$(sed -n 's/.*Check number: //p' "$R/$d/invite.txt")
+  local A B; A=$(sed -n 's/.*Check number: //p' "$R/$d/cmd/join.out" | tail -1); B=$(sed -n 's/.*Check number: //p' "$R/$d/invite.txt" | tail -1)
   [ -n "$A" ] && [ "$A" = "$B" ] && ok "$d: same number on both screens" && echo y >&$W || { no "$d: numbers '$A' and '$B'"; echo n >&$W; }
   wait $P; result "$d" join 60 && ok "$d: joined in $(since $T)" || no "$d: $(tail -n 2 "$R/$d/cmd/join.out")"
   send "$d" start "STRAYLIGHT_LOG=off,straylight=info exec '$STRAY' --folder '$R/$d/net' start"

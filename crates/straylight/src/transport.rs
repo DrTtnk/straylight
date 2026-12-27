@@ -14,10 +14,16 @@ pub(crate) struct Listener {
     pub incoming: mpsc::Receiver<BoxIo>,
     /// who can discover this address; can be updated while it is up
     pub allowed: watch::Sender<Vec<Key>>,
+    /// becomes true when the others can certainly find it
+    pub ready: watch::Receiver<bool>,
     pub stop: DropGuard,
 }
 pub(crate) trait Transport: Send + Sync {
     fn connect<'a>(&'a self, onion: &'a str, discovery: &'a Seed) -> Fut<'a, BoxIo>;
+    /// The same, sharing nothing with the other calls: if one is stuck, this one is not.
+    fn connect_apart<'a>(&'a self, onion: &'a str, discovery: &'a Seed) -> Fut<'a, BoxIo> {
+        self.connect(onion, discovery)
+    }
     fn listen(&self, label: &str, onion: &Seed, allowed: Vec<Key>) -> Result<Listener>;
     /// Forgets the key used for a temporary address.
     fn forget(&self, _onion: &str) {}
@@ -143,6 +149,7 @@ pub(crate) mod fake {
             Ok(Listener {
                 incoming,
                 allowed,
+                ready: watch::channel(true).1,
                 stop: stop.drop_guard(),
             })
         }

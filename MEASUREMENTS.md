@@ -1,6 +1,22 @@
 # Measurements
 Few samples, one home connection: take the values as **indicative**. Tor changes a lot from one hour to the next.
 
+## Invites — 27 December 2026
+The real `stray invite` and `stray join`, over real Tor, on one computer. The code is typed the instant it appears. "Slow start" is a home computer whose Tor had learned to give up on paths after a third of a second; the newcomer is always new, with the list of relays already downloaded.
+
+| From the command to the number on both screens | Runs | Median | Worst |
+|---|---|---|---|
+| Before, slow start | 10 | 13.1 s | 40.4 s |
+| Now, slow start | 12 | 11.1 s | 13.5 s |
+| Before, fresh start | 10 | 7.0 s | 33.2 s |
+| Now, fresh start | 12 | 5.3 s | 8.1 s |
+
+All got in. The rows "before" and "now" were measured about an hour apart, the same night. The gain is in the worst cases: a call could hang for 25 s before the next one; now a second one starts after 8 s and the first to get through wins. With a 0.4.0 device on either side: 6 out of 6 in, within 7.1 s. An intermediate version, without the second call, once failed for 80 s as the newcomer of a 0.4.0 owner.
+
+**Line cut just after the number appears** (`e2e/invite-drop.sh`), the owner confirming meanwhile: with 60 and 100 s without network, both sides finish 6 to 18 s after it comes back (7 runs, the last 2 with the final version). Before, the invite was lost. The full Tor test: 34,322 packets, none outside Tor.
+
+**Not solved for certain:** we once saw an invite take more than 4 minutes. It never happened again, with either version, so we cannot say that it is gone.
+
 ## Names and https, not released yet — 26 December 2026
 A clean Debian 13 in a virtual machine, two devices in it, real Tor, real browsers (Chromium 156, Firefox 153).
 

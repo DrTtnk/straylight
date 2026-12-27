@@ -28,5 +28,7 @@ mod transport;
 pub use error::{Error, Result};
 pub use keys::DeviceId;
 pub use names::Names;
-pub use node::{Candidate, DeviceStatus, Exposure, Forward, Invitation, NetworkStatus, Node};
+pub use node::{
+    Candidate, DeviceStatus, Exposure, Forward, Invitation, Joining, NetworkStatus, Node,
+};
 pub use resume::Stream;

@@ -11,7 +11,7 @@ use control::{Answer, Command};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use straylight::{Forward, NetworkStatus, Node};
+use straylight::{Forward, Joining, NetworkStatus, Node};
 
 #[derive(Parser)]
 #[command(
@@ -329,11 +329,25 @@ async fn run(cli: Cli) -> Result<()> {
                 Some(c) => c,
                 None => ask("Invite code: ")?,
             };
-            println!("Connecting through Tor: this can take a few minutes…");
-            let joined = Node::join(&dir, &code, &name, |n| {
-                println!(
-                    "\n  Check number: {n}\n\nWhoever invited you must see the same number. If it differs, press Ctrl-C.\nWaiting for them to confirm…"
-                );
+            let mut before = false;
+            let joined = Node::join(&dir, &code, &name, |s| match s {
+                Joining::Looking => println!(
+                    "Looking for the other device through Tor. Usually it takes seconds, sometimes a few minutes…"
+                ),
+                Joining::Number(n) => {
+                    if std::mem::replace(&mut before, true) {
+                        println!("\nThe number has changed: the one before no longer counts.");
+                    }
+                    println!(
+                        "\n  Check number: {n}\n\nWhoever invited you must see the same number. If it differs, press Ctrl-C.\nWaiting for them to confirm…"
+                    );
+                }
+                Joining::Interrupted => println!("The line dropped: calling again…"),
+                Joining::Back => println!("Found again: the number is still the same."),
+                Joining::Confirming => println!(
+                    "\nThis device is in. The line dropped before the other one knew: telling it now…"
+                ),
+                _ => {}
             });
             let network = tokio::select! {
                 r = joined => r?,
@@ -495,10 +509,14 @@ async fn invite(dir: &Path) -> Result<()> {
     }
     println!("Invite code: {code}\n");
     println!(
-        "On the other device: stray join --name NAME\nIt works once, for 10 minutes. It is a secret: give it only to whoever you want in.\nWaiting… (Ctrl-C to cancel)"
+        "On the other device: stray join --name NAME\nIt works once, for 10 minutes. It is a secret: give it only to whoever you want in.\n(Ctrl-C to cancel)\n\nGetting the invite ready… The code can already be typed on the other device."
     );
-    let Answer::Candidate { name, number } = c.next().await? else {
-        bail!("unexpected answer")
+    let (name, number) = loop {
+        match c.next().await? {
+            Answer::InviteReady => println!("Ready: the other device can find this one."),
+            Answer::Candidate { name, number } => break (name, number),
+            _ => bail!("unexpected answer"),
+        }
     };
     println!("\n“{name}” wants to join.\n\n  Check number: {number}\n");
     let ok =

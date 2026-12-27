@@ -30,8 +30,20 @@ const RESTART_UNREACHABLE: Duration = Duration::from_secs(300);
 /// one introduction point out of three missing is enough. Restarting throws its work
 /// away and starts again from the same points, so there is no hurry.
 const RESTART_UNSURE: Duration = Duration::from_secs(15 * 60);
+/// An invite lives ten minutes and somebody is waiting for it: as long as nobody has come
+/// in, there is little work to throw away.
+const RESTART_INVITE_UNREACHABLE: Duration = Duration::from_secs(60);
+const RESTART_INVITE_UNSURE: Duration = Duration::from_secs(120);
 /// Every restart that did not help doubles the wait, up to this many times.
 const MOST_DOUBLINGS: u32 = 4;
+
+/// Tor learns how long a path takes to build, and gives up on the slower ones. On a good
+/// line Arti ends up giving up after a third of a second: many good paths are thrown away
+/// and an invite may take minutes before anybody can find it. The Tor written in C learns
+/// the same number, but grants a whole second more to the long paths that lead to services.
+/// Arti does not (its issue 1792), so we raise the least it may learn, with the network
+/// parameter meant for that: on those paths it comes to about the same time.
+const LEAST_PATH_TIME_MS: i32 = 1000;
 
 /// How long we ask our first relays where they see us, looking for two that agree. Right
 /// after the start only one may be ready.
@@ -71,6 +83,8 @@ impl Tor {
         // anyone trying to trace it back hop by hop. Arti defaults to the light form.
         b.vanguards()
             .mode(ExplicitOrAuto::Explicit(VanguardMode::Full));
+        b.override_net_params()
+            .insert("cbtmintimeout".into(), LEAST_PATH_TIME_MS);
         // `Store` has already checked our folder; this only avoids rejecting
         // the directories above it.
         b.storage().permissions().ignore_prefix(dir.to_path_buf());
@@ -99,44 +113,24 @@ impl Tor {
 
 impl Transport for Tor {
     fn connect<'a>(&'a self, onion: &'a str, discovery: &'a Seed) -> Fut<'a, BoxIo> {
-        Box::pin(async move {
-            let id: arti_client::HsId = onion
-                .parse()
-                .map_err(|_| Error::Security("not an .onion address"))?;
-            if self
-                .client
-                .get_service_discovery_key(id)
-                .map_err(tor_err)?
-                .is_none()
-            {
-                self.client
-                    .insert_service_discovery_key(
-                        KeystoreSelector::Primary,
-                        id,
-                        discovery.x25519().into(),
-                    )
-                    .map_err(tor_err)?;
-            }
-            let mut p = StreamPrefs::new();
-            p.set_isolation(self.isolation);
-            let s = self
-                .client
-                .connect_with_prefs((onion, PORT), &p)
-                .await
-                .map_err(connect_err)?;
-            Ok(Box::new(s) as BoxIo)
-        })
+        self.call(onion, discovery, self.isolation)
+    }
+    fn connect_apart<'a>(&'a self, onion: &'a str, discovery: &'a Seed) -> Fut<'a, BoxIo> {
+        self.call(onion, discovery, IsolationToken::new())
     }
     fn listen(&self, label: &str, onion: &Seed, allowed: Vec<Key>) -> Result<Listener> {
         config(label, &allowed)?; // errors now, not in the background
         let (tx, incoming) = mpsc::channel(16);
         let (allowed, rx) = watch::channel(allowed);
+        let (up, ready) = watch::channel(false);
         let stop = CancellationToken::new();
-        let task = serve(self.client.clone(), label.to_owned(), onion.clone(), rx, tx);
+        let (client, label, onion) = (self.client.clone(), label.to_owned(), onion.clone());
+        let task = serve(client, label, onion, rx, tx, up);
         tokio::spawn(stop.clone().run_until_cancelled_owned(task));
         Ok(Listener {
             incoming,
             allowed,
+            ready,
             stop: stop.drop_guard(),
         })
     }
@@ -199,6 +193,40 @@ impl Transport for Tor {
 }
 
 impl Tor {
+    fn call<'a>(
+        &'a self,
+        onion: &'a str,
+        discovery: &'a Seed,
+        isolation: IsolationToken,
+    ) -> Fut<'a, BoxIo> {
+        Box::pin(async move {
+            let id: arti_client::HsId = onion
+                .parse()
+                .map_err(|_| Error::Security("not an .onion address"))?;
+            if self
+                .client
+                .get_service_discovery_key(id)
+                .map_err(tor_err)?
+                .is_none()
+            {
+                self.client
+                    .insert_service_discovery_key(
+                        KeystoreSelector::Primary,
+                        id,
+                        discovery.x25519().into(),
+                    )
+                    .map_err(tor_err)?;
+            }
+            let mut p = StreamPrefs::new();
+            p.set_isolation(isolation);
+            let s = self
+                .client
+                .connect_with_prefs((onion, PORT), &p)
+                .await
+                .map_err(connect_err)?;
+            Ok(Box::new(s) as BoxIo)
+        })
+    }
     /// Which relay answered, and the address it sees.
     async fn ask_outside(&self) -> Result<(String, Ipv4Addr)> {
         let dir = self.client.dirmgr().map_err(tor_err)?;
@@ -260,15 +288,20 @@ struct Patience {
     unreachable: Option<Instant>,
     /// restarts in a row that did not help
     restarts: u32,
+    /// somebody is waiting in front of the screen
+    hurry: bool,
 }
 impl Patience {
-    /// It works: Arti says so, or somebody has just come in.
+    /// It works: Arti says so, or somebody has just come in. If so, there is no more hurry.
     fn good(&mut self) {
         *self = Self::default();
     }
     fn see(&mut self, state: State, now: Instant) {
         if state.is_fully_reachable() {
-            return self.good();
+            let hurry = self.hurry;
+            self.good();
+            self.hurry = hurry;
+            return;
         }
         self.unsure.get_or_insert(now);
         // Arti goes back to `Bootstrapping` at every new attempt: that is not good news
@@ -282,13 +315,19 @@ impl Patience {
     /// How long it has been down, if it is time to restart it.
     fn over(&mut self, now: Instant) -> Option<Duration> {
         let longer = 2u32.pow(self.restarts.min(MOST_DOUBLINGS));
+        let (unreachable, unsure) = if self.hurry {
+            (RESTART_INVITE_UNREACHABLE, RESTART_INVITE_UNSURE)
+        } else {
+            (RESTART_UNREACHABLE, RESTART_UNSURE)
+        };
         let past = |since: Option<Instant>, limit| since.is_some_and(|t| now - t > limit * longer);
-        if !past(self.unreachable, RESTART_UNREACHABLE) && !past(self.unsure, RESTART_UNSURE) {
+        if !past(self.unreachable, unreachable) && !past(self.unsure, unsure) {
             return None;
         }
         let down = self.unsure.map(|t| now - t);
         *self = Self {
             restarts: self.restarts + 1,
+            hurry: self.hurry,
             ..Self::default()
         };
         down
@@ -302,10 +341,24 @@ async fn serve(
     onion: Seed,
     mut allowed: watch::Receiver<Vec<Key>>,
     tx: mpsc::Sender<BoxIo>,
+    up: watch::Sender<bool>,
 ) {
-    let mut patience = Patience::default();
+    let mut patience = Patience {
+        hurry: label.starts_with("invite-"),
+        ..Patience::default()
+    };
     loop {
-        if let Err(e) = run(&client, &label, &onion, &mut allowed, &tx, &mut patience).await {
+        if let Err(e) = run(
+            &client,
+            &label,
+            &onion,
+            &mut allowed,
+            &tx,
+            &up,
+            &mut patience,
+        )
+        .await
+        {
             tracing::warn!("Tor service {label}: {e}");
         }
         if tx.is_closed() {
@@ -320,6 +373,7 @@ async fn run(
     onion: &Seed,
     allowed: &mut watch::Receiver<Vec<Key>>,
     tx: &mpsc::Sender<BoxIo>,
+    up: &watch::Sender<bool>,
     patience: &mut Patience,
 ) -> Result<()> {
     let keys = allowed.borrow_and_update().clone();
@@ -362,13 +416,14 @@ async fn run(
                     }
                 });
             }
-            c = allowed.changed() => {
-                if c.is_err() { return Ok(()) }
+            // whoever listens may not care to change it later: that is no reason to stop
+            Ok(()) = allowed.changed() => {
                 let keys = allowed.borrow_and_update().clone();
                 svc.reconfigure(config(label, &keys)?, tor_config::Reconfigure::AllOrNothing).map_err(tor_err)?;
             }
             Some(st) = states.next() => {
                 tracing::debug!("Tor service {label}: {:?}", st.state());
+                up.send_if_modified(|u| !*u && { *u = st.state().is_fully_reachable(); *u });
                 patience.see(st.state(), Instant::now());
             }
             _ = tick.tick() => {
@@ -385,6 +440,28 @@ async fn run(
 mod tests {
     use super::*;
 
+    #[test]
+    fn an_invite_is_restarted_soon_unless_somebody_came() {
+        use State::{Bootstrapping as Trying, Broken};
+        let start = Instant::now();
+        let at = |p: &mut Patience, state, sec| {
+            let now = start + Duration::from_secs(sec);
+            p.see(state, now);
+            p.over(now).is_some()
+        };
+        let new = || Patience {
+            hurry: true,
+            ..Patience::default()
+        };
+        let mut p = new();
+        assert!(!at(&mut p, Broken, 0) && !at(&mut p, Trying, 60) && at(&mut p, Trying, 61));
+        // the second time it waits twice as long
+        assert!(!at(&mut p, Trying, 70) && !at(&mut p, Trying, 310) && at(&mut p, Trying, 311));
+        let mut p = new();
+        assert!(!at(&mut p, Trying, 0));
+        p.good();
+        assert!(!at(&mut p, Trying, 1) && !at(&mut p, Trying, 600));
+    }
     #[test]
     fn a_service_is_not_restarted_lightly() {
         use State::{Bootstrapping as Trying, DegradedUnreachable as Lost, Running};

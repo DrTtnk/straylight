@@ -32,6 +32,8 @@ pub enum Answer {
     PasswordNeeded,
     Status(Box<NetworkStatus>),
     Invite(String),
+    /// whoever has the code can certainly find us
+    InviteReady,
     Candidate {
         name: String,
         number: String,
@@ -139,9 +141,16 @@ async fn invite(
 ) -> Result<Answer> {
     let inv = node.invite(password).await?;
     write(s, &Answer::Invite(inv.code())).await?;
-    let c = tokio::select! {
-        c = inv.wait() => c?,
-        _ = s.fill_buf() => bail!("invite cancelled"),
+    let ready = inv.ready();
+    let (mut ready, mut found) = (std::pin::pin!(ready), std::pin::pin!(inv.wait()));
+    let mut told = false;
+    let c = loop {
+        tokio::select! {
+            c = &mut found => break c?,
+            () = &mut ready, if !told => told = true,
+            _ = s.fill_buf() => bail!("invite cancelled"),
+        }
+        write(s, &Answer::InviteReady).await?;
     };
     write(
         s,

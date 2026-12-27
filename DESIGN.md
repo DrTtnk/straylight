@@ -25,8 +25,14 @@ Keys live in files only the user can read, never in the logs. They do not protec
 ## Invite
 1. The owner creates a code: it works once and expires in 10 minutes (the first connection can take 2).
 2. The code leads to a temporary address, used only for invites.
-3. Both screens show the same 6-digit number; the owner compares and confirms. Someone who steals the code and gets in the middle has a one in a million chance that the numbers match.
+3. Both screens show the same 6-digit number; the owner compares and confirms. Someone who steals the code and gets in the middle has a one in a million chance that the numbers match, each time they are drawn.
 4. The new device enters the signed list. The temporary address disappears.
+
+**If the line drops halfway** the new device calls again, with the same key. If the owner already has its number, they carry on from there and the number does not change; otherwise they draw a new one. Each side draws at most 3 numbers for each code, then the invite is void: someone in the middle could otherwise hang up and try again until two numbers happen to match. While the owner decides, their device says every 10 seconds that it is still there; after 35 seconds of silence the new one calls again. Each waits up to 3 minutes for the other to come back. Once in, the new device keeps saying so, for up to 3 minutes, until the owner has heard; the owner stays reachable for one more minute, for that device only, to repeat its last word.
+
+Some of the relays that keep the addresses take minutes to answer. So the new device calls again after 8 and 16 seconds without waiting for the first call to fail, each time over separate paths; the first to get through goes on, the others close without a word.
+
+If nobody can find the invite, the temporary address restarts after 1 or 2 minutes, against the 5 or 15 of ordinary ones, until somebody comes in.
 
 ## Removing a device
 - The owner signs a new list with a higher number. An older list is always refused.
@@ -127,7 +133,7 @@ Private IPs, Android, graphical interface, sending files, networks where Tor is 
 - Keys of old addresses stay in Arti's local keystore: they are not deleted.
 - An Arti service running for hours: seen for 14 hours. It stays reachable nearly all the time, even when Arti says it is not sure. At times nobody can find it for some minutes: the automatic restart is for that, and we do not know yet if it is enough.
 - An introduction point that never answers is kept by Arti for hours, across restarts, and makes it publish the address again and again.
-- Arti learns how long to wait for a path. On fast connections the limit can become too short for the long paths we use: it gives up after 3 s and starts again, and the other device seems to be off. To be reported to its authors.
+- Arti learns how long to wait for a path, and on fast connections it learns too little for the long paths we use: about a third of a second, so good paths are thrown away. It is known to its authors ([issue 1792](https://gitlab.torproject.org/tpo/core/arti/-/issues/1792)). The Tor written in C grants long paths one more second; we get about the same by raising the network parameter `cbtmintimeout` to 1 second, through Arti's own configuration. To be removed when Arti has its own remedy.
 - The invite and check number scheme: the first thing an outside review should look at.
 - In Arti, authorised clients are announced as stable, but `arti-client` still lists them among its experimental features.
 - Android: the same code builds, and in an Android 15 emulator it joined a network, used a service and offered one, over real Tor. **Not tested:** a real phone, a real app, screen off for hours, battery use.

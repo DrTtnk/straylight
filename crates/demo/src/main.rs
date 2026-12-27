@@ -13,7 +13,7 @@ use serde::Serialize;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use straylight::Node;
+use straylight::{Joining, Node};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -165,7 +165,10 @@ async fn act(app: &App, what: &str) -> Result<()> {
                     }
                     let dir = me.folder(LAPTOP, run * 1000 + n);
                     let shown = me.clone();
-                    Node::join(&dir, &code, LAPTOP, move |number| {
+                    Node::join(&dir, &code, LAPTOP, move |step| {
+                        let Joining::Number(number) = step else {
+                            return;
+                        };
                         shown.update(run, |d| {
                             d.view.number_laptop = number.into();
                             d.view.laptop = "confirm";
