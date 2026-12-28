@@ -10,9 +10,11 @@ Invites that survive a dropped line, start with the computer, names instead of p
 Still to do: what the week-long runs show, the processor on a phone, ready-made files.
 **Done when** somebody who has never seen it connects two devices with only the instructions.
 
-## 0.6: Android
-An app that keeps the network up, and a browser that opens its pages. Battery included.
-**Done when** a phone stays in the network for a week without anyone noticing it in the battery.
+## 0.6: Windows, then Android
+- Windows, first the essentials: create, invite, join, share and open services, with keys only their owner can read. Then the start with the computer, https and an installer.
+- An Android app that keeps the network up, and a browser that opens its pages. Battery included.
+
+**Done when** somebody connects a Windows PC with only the instructions, and a phone stays in the network for a week without anyone noticing it in the battery.
 
 ## 0.7: a group that lives on its own
 - Whoever joins becomes known to the whole group.
