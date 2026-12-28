@@ -17,7 +17,7 @@ for m in home-pc laptop; do
     run "$m" grep -qx 'NoNewPrivs:\s*1' /proc/self/status
     run "$m" sh -c '! touch /usr/probe 2>/dev/null'
     run "$m" sh -c '! command -v sudo'
-    test "$(run "$m" stray --version)" = "stray 0.5.0-beta.1"
+    test "$(run "$m" stray --version)" = "stray $(run "$m" printenv STRAY_VERSION)"
     run "$m" touch /data/.volume-probe
     test -f "data/$m/.volume-probe"
     rm "data/$m/.volume-probe"

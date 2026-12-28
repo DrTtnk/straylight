@@ -138,6 +138,8 @@ def path_to(machine, other):
 
 
 def main():
+    if any(HERE.glob("data/*/settings.json")):
+        sys.exit("data/ already holds a network: run `docker compose down`, remove data/, then check.sh")
     signal.alarm(900)  # a silent stray must not hang the run
 
     run("home-pc", "stray", "create", "home", "--name", "home-pc")  # output holds the recovery key

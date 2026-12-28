@@ -1,12 +1,16 @@
 # Two devices in Docker
 
 Two locked-down containers, `home-pc` and `laptop`, on separate networks: they
-can reach each other only through Tor. Both run the released `stray`
-0.5.0-beta.1, checked against its SHA-256, not a build of this source.
+can reach each other only through Tor. Both run a released `stray`, checked
+against its SHA-256, not a build of this source. The `ARG` line at the top of
+the [Dockerfile](Dockerfile) names the version and the SHA-256.
 
 Needs: an x86_64 Linux host, Docker with Compose, `curl`, Python 3.12 or newer,
 and a network where Tor works. The containers run as user 1000, so run these
 commands as the host user with that id.
+
+Ports 8080 and 7777 on the host must be free. A `stray` that runs on the host
+uses 7777: stop it first, or `check.sh` stops with a Docker error.
 
 ## Getting started
 
