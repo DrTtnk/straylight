@@ -1,4 +1,4 @@
-# Straylight
+<h1><picture><source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg"><img src="docs/logo.svg" alt="Straylight" height="64"></picture></h1>
 
 > **This is a beta: 0.5.0-beta.1.** On top of 0.4.0 it has names instead of port numbers, https on a domain of your own, optional direct connections, a start by itself when the computer turns on, invites that survive a dropped line, and a faster return after a network cut. Details may change. If you want the version tried for longer, take 0.4.0. It carries one corrected line of Arti: see [vendor](vendor/README.md).
 
